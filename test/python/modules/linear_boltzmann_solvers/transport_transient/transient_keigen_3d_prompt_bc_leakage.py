@@ -12,6 +12,7 @@ reactivity when vacuum BCs are used.
 
 TRANSIENT_OK requires step growth with vacuum BCs to be less than that under
 reflecting BCs.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -21,16 +22,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        TransientSolver,
-    )
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.mesh import OrthogonalMeshGenerator
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    TransientSolver,
+)
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.xs import MultiGroupXS
+from pyopensn.mesh import OrthogonalMeshGenerator
 
 
 def run_case(bc_type, xs_crit, xs_super):
@@ -70,6 +70,7 @@ def run_case(bc_type, xs_crit, xs_super):
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     keigen = PowerIterationKEigenSolver(problem=phys)

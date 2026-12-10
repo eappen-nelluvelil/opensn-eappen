@@ -25,6 +25,9 @@ Checks:
   ANISO_R_ORDER, ANISO_T_ORDER: observed orders between 16 and 64 cells.
   ANISO_3D_DIFF: max relative difference of R and T between a 3D slab (reflecting sides,
     same polar cosines, spherical-harmonic moments) and the 1D slab on the same z-mesh.
+
+Options: sweep_type ("AAH" or "CBC"), use_gpus, and operator_method ("standard" or
+"galerkin_one") for the 1D quadrature. The 3D quadrature is always "standard".
 """
 
 import os
@@ -41,13 +44,12 @@ def MPIBarrier():
     MPI.COMM_WORLD.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLProductQuadrature1DSlab, GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLProductQuadrature1DSlab, GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
 
 LENGTH = 3.0
 SIGMA_T = 1.0
@@ -152,7 +154,14 @@ if __name__ == "__main__":
     inflow = PSI_IN * np.sum(w[x > 0] * x[x > 0])
     ref_balance = abs(inflow + Q * LENGTH - r_ref - t_ref - a_ref) / (inflow + Q * LENGTH)
 
-    quad_1d = GLProductQuadrature1DSlab(n_polar=N_POLAR, scattering_order=3)
+    # With "galerkin_one", the 1D quadrature has 16 moments. For Gauss-Legendre points, the
+    # standard operators are exact inverses up to degree 15, thus the two methods give the
+    # same solution. The sweep then has as many moments as directions.
+    operator_method = get_option("operator_method", "standard")
+    if operator_method == "galerkin_one":
+        quad_1d = GLProductQuadrature1DSlab(n_polar=N_POLAR, operator_method=operator_method)
+    else:
+        quad_1d = GLProductQuadrature1DSlab(n_polar=N_POLAR, scattering_order=3)
     mu_os = np.array([om.z for om in quad_1d.omegas])
     w_os = np.array(quad_1d.weights)
     order = np.argsort(mu_os)

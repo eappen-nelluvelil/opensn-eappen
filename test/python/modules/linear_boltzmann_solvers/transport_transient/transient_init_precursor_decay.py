@@ -8,6 +8,7 @@ Compute a steady-state with precursors, remove the external source, and
 advance one transient step. The flux ratio should roughly follow
 exp(-lambda*dt) for the single precursor group. PRECURSOR_DECAY_PASS is 1
 if the ratio matches within 20%.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import math
@@ -18,15 +19,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver, TransientSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver, TransientSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 
 def read_precursor_value(path, block_name):
@@ -107,6 +107,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     steady = SteadyStateSourceSolver(problem=phys)

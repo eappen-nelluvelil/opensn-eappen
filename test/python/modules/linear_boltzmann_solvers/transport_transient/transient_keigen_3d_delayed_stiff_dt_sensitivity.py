@@ -14,6 +14,7 @@ REL_DIFF < 0.05 is a robustness threshold: the dt_large solution should be
 within 5% of dt_small.
 TRANSIENT_OK requires positive finite response, matching t_end, and relative
 difference < 5% between dt_small and dt_large.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import math
@@ -24,16 +25,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        TransientSolver,
-    )
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.mesh import OrthogonalMeshGenerator
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    TransientSolver,
+)
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.xs import MultiGroupXS
+from pyopensn.mesh import OrthogonalMeshGenerator
 
 
 def run_transient(dt, t_end, xs_crit, xs_super):
@@ -73,6 +73,7 @@ def run_transient(dt, t_end, xs_crit, xs_super):
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     keigen = PowerIterationKEigenSolver(problem=phys)

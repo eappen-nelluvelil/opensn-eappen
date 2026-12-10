@@ -4,6 +4,7 @@
 """
 2D 2G KEigenvalue::Solver test using NonLinearK
 Test: Final k-eigenvalue: 0.5969127
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -14,10 +15,9 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.solver import DiscreteOrdinatesProblem, NonLinearKEigenSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.solver import DiscreteOrdinatesProblem, NonLinearKEigenSolver
 
 if __name__ == "__main__":
 
@@ -47,6 +47,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": True,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     k_solver = NonLinearKEigenSolver(problem=phys)
     k_solver.Initialize()

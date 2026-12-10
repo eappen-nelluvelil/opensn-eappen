@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""First-collision source and total-flux test on an extruded prism mesh."""
+"""First-collision source and total-flux test on an extruded prism mesh.
+The option sweep_type selects "AAH" (default) or "CBC".
+"""
 
 import importlib
 import os
@@ -10,20 +12,19 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        SteadyStateSourceSolver,
-        UncollidedProblem,
-        UncollidedSolver,
-    )
-    from pyopensn.source import PointSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    SteadyStateSourceSolver,
+    UncollidedProblem,
+    UncollidedSolver,
+)
+from pyopensn.source import PointSource
+from pyopensn.xs import MultiGroupXS
 
 sys.path.append(os.path.dirname(__file__))
 uncollided_utils = importlib.import_module("uncollided_unstructured_utils")
@@ -98,6 +99,7 @@ if __name__ == "__main__":
         ],
         xs_map=[{"block_ids": [0], "xs": xs}],
         uncollided_flux=file_name,
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     solver = SteadyStateSourceSolver(problem=problem, compute_balance=True)
     solver.Initialize()

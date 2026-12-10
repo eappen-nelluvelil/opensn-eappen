@@ -4,6 +4,7 @@
 """
 1D PWLD transport test with vacuum and incident-isotropic boundary conditions
 Test: Max-value=0.49903 and 7.18243e-4
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import math
@@ -15,16 +16,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.fieldfunc import FieldFunctionInterpolationLine, FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import Vector3
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.fieldfunc import FieldFunctionInterpolationLine, FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import Vector3
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 if __name__ == "__main__":
     # Check number of processors
@@ -92,6 +92,7 @@ if __name__ == "__main__":
             {"name": "zmin", "type": "isotropic", "group_strength": bsrc},
         ],
         options={"max_ags_iterations": 1},
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     ss_solver = SteadyStateSourceSolver(problem=phys)
     ss_solver.Initialize()

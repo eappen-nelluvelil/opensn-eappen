@@ -13,6 +13,7 @@ PRKE for this homogeneous case.
 
 PRKE_STK_PASS is 1 if the space-time fission-production ratio matches PRKE within 2%
 for t<=0.2.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import math
@@ -23,16 +24,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        TransientSolver,
-    )
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.mesh import OrthogonalMeshGenerator
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    TransientSolver,
+)
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.xs import MultiGroupXS
+from pyopensn.mesh import OrthogonalMeshGenerator
 
 
 def read_precursor_value(path, block_name):
@@ -118,6 +118,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     keigen = PowerIterationKEigenSolver(problem=phys, max_iters=200, k_tol=1.0e-10)

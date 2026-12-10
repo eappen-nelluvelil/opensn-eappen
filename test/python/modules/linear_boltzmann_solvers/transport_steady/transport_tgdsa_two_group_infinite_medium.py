@@ -32,6 +32,7 @@ not converge the block.
 
 Check:
   TGDSA_TWO_GROUP_MAX_REL_ERR: max over all cases of |phi_g / phi_g,exact - 1|.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -55,13 +56,12 @@ def MPIBarrier():
     comm.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
 
 
 if __name__ == "__main__":
@@ -151,6 +151,7 @@ if __name__ == "__main__":
                 {"name": "zmax", "type": "reflecting"},
             ],
             options={"verbose_inner_iterations": False},
+            sweep_type=globals().get("sweep_type", "AAH"),
         )
         solver = SteadyStateSourceSolver(problem=problem)
         solver.Initialize()

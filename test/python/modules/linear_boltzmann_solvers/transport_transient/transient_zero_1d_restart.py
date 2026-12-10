@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# The option sweep_type selects "AAH" (default) or "CBC".
 
 import os
 import shutil
@@ -21,13 +22,12 @@ def MPIBarrier():
     comm.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
 
 
 def write_xs_file(xs_path):
@@ -109,6 +109,7 @@ def make_problem(xs_path, restart_read="", restart_write=""):
             {"name": "zmax", "type": "reflecting"},
         ],
         options=options,
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
 

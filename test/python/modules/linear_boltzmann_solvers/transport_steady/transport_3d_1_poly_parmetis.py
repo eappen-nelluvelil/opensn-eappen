@@ -5,6 +5,7 @@
 3D Transport test with Vacuum and Incident-isotropic BC.
 SDM: PWLD
 Test: Max-value=0.49903 and 7.18243e-4
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -15,15 +16,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 if __name__ == "__main__":
 
@@ -90,6 +90,7 @@ if __name__ == "__main__":
              "type": "isotropic",
              "group_strength": bsrc},
         ],
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     ss_solver = SteadyStateSourceSolver(problem=phys)
     ss_solver.Initialize()

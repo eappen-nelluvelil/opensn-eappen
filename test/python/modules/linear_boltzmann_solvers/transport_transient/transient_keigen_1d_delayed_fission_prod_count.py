@@ -7,6 +7,7 @@
 Same physics (prompt + delayed) but with 1 vs 2 precursors should
 yield the same steady-state total fission production. This test
 fails if delayed production is over-counted per precursor.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -16,12 +17,11 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
 
 
 def solve_and_get_fission_prod(xs_path):
@@ -60,6 +60,7 @@ def solve_and_get_fission_prod(xs_path):
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     ksolver = PowerIterationKEigenSolver(problem=phys, max_iters=200, k_tol=1.0e-12)

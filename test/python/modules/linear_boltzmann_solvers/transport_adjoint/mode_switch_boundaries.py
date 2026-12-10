@@ -33,6 +33,7 @@ moments read again, the one-group adjoint is the forward flux.
     of phi from 2 before the switch and after reading the moments again (0 to the solver tolerance).
   MODE_SWITCH_SRC_MOMENTS_CLEARED: 1 when the adjoint solve without new moments raises ValueError.
 With use_gpus=True the sweeps run on the GPU, so the mode switches also rebuild the device data.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -42,16 +43,15 @@ from mpi4py import MPI
 
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import AngularFluxFunction
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import AngularFluxFunction
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 
 INFINITE_MEDIUM_PHI = 2.0
@@ -108,6 +108,7 @@ if __name__ == "__main__":
                 "verbose_outer_iterations": False,
             },
             **({"use_gpus": True} if USE_GPUS else {}),
+            sweep_type=globals().get("sweep_type", "AAH"),
         )
 
     def solve(problem):

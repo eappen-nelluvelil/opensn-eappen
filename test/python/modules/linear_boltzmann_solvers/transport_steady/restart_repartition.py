@@ -7,6 +7,7 @@ The same heterogeneous absorber is solved on an x-striped and a y-striped four-r
 partition.  A restart written by the x partition is loaded on the y partition and compared with
 an independently converged y-partition solution.  Tight algebraic tolerances make the remaining
 partition-dependent iteration error negligible compared with the acceptance tolerance.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -25,14 +26,13 @@ def global_max(value):
     return MPI.COMM_WORLD.allreduce(value, op=MPI.MAX)
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 
 def make_grid(partitioner):
@@ -90,6 +90,7 @@ def make_problem(grid, restart_read="", restart_write=""):
             {"name": "ymax", "type": "vacuum"},
         ],
         options=options,
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
 

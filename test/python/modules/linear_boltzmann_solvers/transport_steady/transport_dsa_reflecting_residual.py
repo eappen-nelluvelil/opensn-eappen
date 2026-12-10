@@ -23,7 +23,10 @@ The option case_set selects the domains.
     two partitions then depend on each other for half of the directions. A
     1 cm square of non-convex quadrilaterals (shestakov_quad_a0.05_n8.vtu) has
     cycles between the cells of one partition.
-The option sphere_sweep_type selects "AAH" (default) or "CBC" for the sphere only.
+
+The option sweep_type selects "AAH" (default) or "CBC". The option
+sphere_sweep_type selects the sweep type of the sphere only. Its default is the
+value of sweep_type.
 
 The sweep lags an incoming angular flux by one sweep in two places: on one
 boundary of each pair of opposing reflecting boundaries (and on the reflecting
@@ -68,29 +71,28 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import (
-        ExtruderMeshGenerator,
-        FromFileMeshGenerator,
-        LinearGraphPartitioner,
-        OrthogonalMeshGenerator,
-    )
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import (
-        GLCProductQuadrature2DXY,
-        GLCProductQuadrature3DXYZ,
-        GLProductQuadrature1DSlab,
-        GLProductQuadrature1DSpherical,
-    )
-    from pyopensn.solver import (
-        DiscreteOrdinatesCurvilinearProblem,
-        DiscreteOrdinatesProblem,
-        SteadyStateSourceSolver,
-    )
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import (
+    ExtruderMeshGenerator,
+    FromFileMeshGenerator,
+    LinearGraphPartitioner,
+    OrthogonalMeshGenerator,
+)
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import (
+    GLCProductQuadrature2DXY,
+    GLCProductQuadrature3DXYZ,
+    GLProductQuadrature1DSlab,
+    GLProductQuadrature1DSpherical,
+)
+from pyopensn.solver import (
+    DiscreteOrdinatesCurvilinearProblem,
+    DiscreteOrdinatesProblem,
+    SteadyStateSourceSolver,
+)
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 
 def field_stat(problem, op):
@@ -173,6 +175,7 @@ if __name__ == "__main__":
     }
     cases = case_sets[get_option("case_set", "1d2d")]
     max_its = int(get_option("max_its", 4))
+    sweep_type = get_option("sweep_type", "AAH")
 
     max_err = 0.0
     for geometry, make_grid, width, make_quad, names in cases:
@@ -191,8 +194,8 @@ if __name__ == "__main__":
         for method in ("classic_richardson", "petsc_richardson", "petsc_gmres"):
             problem = problem_type(
                 mesh=grid,
-                sweep_type=(get_option("sphere_sweep_type", "AAH")
-                            if geometry == "sphere" else "AAH"),
+                sweep_type=(get_option("sphere_sweep_type", sweep_type)
+                            if geometry == "sphere" else sweep_type),
                 num_groups=1,
                 groupsets=[
                     {

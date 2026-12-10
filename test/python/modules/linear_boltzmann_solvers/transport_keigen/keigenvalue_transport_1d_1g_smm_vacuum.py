@@ -26,6 +26,7 @@ Checks (relative eigenvalue differences):
 
 The test runs on two ranks, where the SMM diffusion solver selects its iterative policy for
 this small problem.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -36,13 +37,12 @@ size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 barrier = MPI.COMM_WORLD.Barrier
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
-    from pyopensn.solver import SMMAcceleration
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
+from pyopensn.solver import SMMAcceleration
 
 
 XS_FILE = "keigenvalue_transport_1d_1g_smm_vacuum.xs"
@@ -107,6 +107,7 @@ def solve_k(grid, xs, sdm):
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     if sdm:
         smm = SMMAcceleration(problem=problem, pi_k_tol=1.0e-12, pi_max_its=50, sdm=sdm)

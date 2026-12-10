@@ -15,6 +15,7 @@ t=0.1. With sigma_t=1.0, sigma_s=0.7 => sigma_a=0.3, nu=2, sigma_f=0.18,
 alpha=0.36-0.3=0.06. Thus exp(alpha*0.1)=exp(0.006)≈1.0060 (used implicitly in
 the comparison). ANALYTIC_PASS validates the time term and prompt fission source
 handling against the analytic solution.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import math
@@ -25,16 +26,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        TransientSolver,
-    )
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.mesh import OrthogonalMeshGenerator
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    TransientSolver,
+)
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.xs import MultiGroupXS
+from pyopensn.mesh import OrthogonalMeshGenerator
 
 if __name__ == "__main__":
     dx = 8.0 / 4
@@ -85,6 +85,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     keigen = PowerIterationKEigenSolver(problem=phys, max_iters=200, k_tol=1.0e-10)

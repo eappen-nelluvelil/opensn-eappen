@@ -5,6 +5,7 @@
 3D 1G infinite-medium k-eigen test with reflecting boundaries.
 Analytic k_inf = nu_sigma_f / sigma_a = 1.0 for the chosen cross sections.
 Balance table should close with k-normalized production.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -14,12 +15,11 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
 
 
 if __name__ == "__main__":
@@ -73,6 +73,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": True,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     k_solver = PowerIterationKEigenSolver(

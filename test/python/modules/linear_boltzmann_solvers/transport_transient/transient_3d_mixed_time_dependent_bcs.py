@@ -13,6 +13,7 @@ Uses a small orthogonal mesh with:
 The pulse is active for t <= 0.1. Boundary conditions are evaluated at
 t^{n+theta}, which is t^{n+1} for backward Euler, so with dt = 0.1 only the
 first step sees the pulse and the second step is source-free.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
 
 import os
@@ -35,13 +36,12 @@ def MPIBarrier():
     comm.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.math import AngularFluxTimeFunction
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.math import AngularFluxTimeFunction
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
 
 
 if __name__ == "__main__":
@@ -101,6 +101,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     solver = TransientSolver(problem=problem, dt=0.1, theta=1.0, initial_state="zero")

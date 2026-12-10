@@ -19,6 +19,8 @@ the iterative method. The relative balance |production - absorption - leakage| /
 each solve must be below 1e-10 (RICHARDSON_REL_BALANCE, GMRES_REL_BALANCE). The scalar flux must
 also equal that of the same problem solved with GMRES, which converges the lagged angular fluxes
 as unknowns of its Krylov space, within 1e-8 relative to the maximum flux.
+
+The sweep_type option selects AAH (default) or CBC.
 """
 
 import os
@@ -36,14 +38,13 @@ def MPIAllReduce(value, op="sum"):
     return MPI.COMM_WORLD.allreduce(value, op={"sum": MPI.SUM, "max": MPI.MAX}[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import FromFileMeshGenerator
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import FromFileMeshGenerator
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
 
 
 def solve(grid, xs, method):
@@ -64,6 +65,7 @@ def solve(grid, xs, method):
         ],
         xs_map=[{"block_ids": [0, 1], "xs": xs}],
         volumetric_sources=[VolumetricSource(block_ids=[1], group_strength=[1.0])],
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     solver = SteadyStateSourceSolver(problem=problem)
     solver.Initialize()

@@ -33,7 +33,12 @@ psi^n), ``csda`` (3D CSDA fixed source, which also rebuilds the energy-slope mom
 ``save_angular_flux``, so the adjoint case also requires the stored angular flux to be reoriented
 like that of ``save_angular_flux``: they must agree to the same round-off level.
 
-Options: ``case``, ``sweep_type`` ("AAH" or "CBC"), ``use_gpus``, and ``fused_aao_sweep``.
+With ``sweep_setup_threads=N``, the first copy uses one sweep setup thread and the second copy
+uses N. The setup builds the same sweep orderings and FLUDS data for each thread count, so the
+bitwise checks also apply to the thread count.
+
+Options: ``case``, ``sweep_type`` ("AAH" or "CBC"), ``use_gpus``, ``fused_aao_sweep``, and
+``sweep_setup_threads``.
 """
 
 import hashlib
@@ -55,20 +60,19 @@ def MPIAllReduce(value, op="sum"):
     return comm.allreduce(value, op=_mpi_ops[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature2DRZ, GLCProductQuadrature3DXYZ
-    from pyopensn.mesh import OrthogonalMeshGenerator, KBAGraphPartitioner
-    from pyopensn.solver import (
-        CMFDAcceleration,
-        DiscreteOrdinatesCurvilinearProblem,
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        SteadyStateSourceSolver,
-        TransientSolver,
-    )
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature2DRZ, GLCProductQuadrature3DXYZ
+from pyopensn.mesh import OrthogonalMeshGenerator, KBAGraphPartitioner
+from pyopensn.solver import (
+    CMFDAcceleration,
+    DiscreteOrdinatesCurvilinearProblem,
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    SteadyStateSourceSolver,
+    TransientSolver,
+)
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 
 def get_option(name, default):
@@ -79,6 +83,7 @@ CASE = get_option("case", "steady")
 SWEEP_TYPE = get_option("sweep_type", "AAH")
 USE_GPUS = get_option("use_gpus", False)
 FUSED = get_option("fused_aao_sweep", False)
+SETUP_THREADS = get_option("sweep_setup_threads", None)
 TIME_STEP = 0.1
 
 
@@ -96,7 +101,7 @@ def load_xs():
     return xs
 
 
-def solve(deterministic, save_angular_flux=False):
+def solve(deterministic, save_angular_flux=False, sweep_options=None):
     # A 5 cm cube (a 5 cm square in RZ): the eigenvalue iteration converges robustly on 1-4 ranks.
     nodes = [5.0 * i / 6.0 for i in range(7)]
     nx = 2 if size >= 2 else 1
@@ -147,6 +152,7 @@ def solve(deterministic, save_angular_flux=False):
             "adjoint": CASE == "adjoint",
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
+            **(sweep_options or {}),
         },
         sweep_type=SWEEP_TYPE,
     )
@@ -225,9 +231,15 @@ if __name__ == "__main__":
             "Expected 'steady', 'keigen', 'rz', 'transient', 'csda', or 'adjoint'."
         )
 
-    first = solve(True)
-    second = solve(True)
-    default = solve(False)
+    first_options = {}
+    second_options = {}
+    if SETUP_THREADS is not None:
+        first_options["sweep_setup_threads"] = 1
+        second_options["sweep_setup_threads"] = SETUP_THREADS
+
+    first = solve(True, sweep_options=first_options)
+    second = solve(True, sweep_options=second_options)
+    default = solve(False, sweep_options=second_options)
 
     phi_match = MPIAllReduce(1 if digest(first[0]) == digest(second[0]) else 0, "min")
     leakage_match = 1 if digest(first[1]) == digest(second[1]) else 0
