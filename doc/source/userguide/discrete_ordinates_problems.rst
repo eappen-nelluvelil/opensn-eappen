@@ -194,7 +194,9 @@ upstream inputs and angle-set boundary dependencies are ready.
 ``use_gpus``
 ------------
 
-This requests GPU acceleration where supported.
+This requests GPU acceleration where supported. GPU sweeps support up to 10
+spatial degrees of freedom per cell. If a cell exceeds this limit on any GPU
+rank, problem construction reports the largest such count on every rank.
 
 Fused GPU scheduling options
 ----------------------------
@@ -227,6 +229,75 @@ each rank. The default is 8 and the value must be at least 1. With one lane, a r
 before the next starts, which serializes the small batches that form when angle
 sets become ready a few at a time on multiple ranks. More lanes help until the
 ready work no longer fills them. The option is ignored unless ``fused_aao_sweep=True``.
+
+GPU sweep kernels
+-----------------
+
+Device CBC requires a GPU that supports the block size and kernel-argument
+capacity of this build. OpenSn checks the limits the backend reports at setup.
+
+Device CBC and fused device AAH can use fixed kernels on ranks with uniform
+cell sizes. The supported fixed sizes are 2, 3, 4, 6, and 8 spatial degrees of
+freedom (DOFs). Both sweep types can use runtime dispatch. With runtime
+dispatch, device CBC selects the smallest compiled cap that covers the
+rank's largest cell. The current caps are 4, 8, and 10 DOFs. OpenSn logs the
+choice at verbosity 1 (``-v 1``).
+
+GPU ``"AAH"`` and ``"CBC"`` sweeps can share geometry across energy groups in
+both MPI modes. This is available on CUDA devices with 32-lane warps, HIP
+devices with 64-lane wavefronts, and SYCL devices that support sub-groups of 32
+work-items. This applies to AAH with and without ``fused_aao_sweep``.
+The row kernel requires a groupset with more than one group and uniform
+local cells of an eligible shape. Eligible cells are tetrahedra with four
+three-node faces, hexahedra with six four-node faces, and quadrilaterals
+with four two-node edges. The row kernels also support lagged faces.
+With ``deterministic_sweeps``, tetrahedra use the fixed kernel. Hexahedra
+and quadrilaterals can use rows in that mode.
+At verbosity 1, OpenSn reports the row kernel, its shape, and its tile width
+when it first launches that kernel.
+
+The kernels agree to round-off. With ``deterministic_sweeps``, repeated runs
+with the same setup remain bitwise reproducible.
+
+GPU CBC sweep workers
+---------------------
+
+A GPU ``"CBC"`` sweep uses sweep worker threads on each MPI rank. Each worker
+sends the ready cells of its angle sets to the GPU on its own GPU stream. The
+``gpu_cbc_sweep_workers`` option sets the number of workers for each groupset:
+
+.. code-block:: python
+
+   phys = DiscreteOrdinatesProblem(
+       ...,
+       sweep_type="CBC",
+       use_gpus=True,
+       options={"gpu_cbc_sweep_workers": 4},
+   )
+
+The default is 1, and the value must be at least 1. A groupset uses at most one
+worker for each angle set. ``OPENSN_NUM_THREADS`` does not change the number of
+workers. GPU CBC requires MPI initialized with ``MPI_THREAD_MULTIPLE``.
+A rank with ordinary sends or receives uses one MPI progress thread. The
+calling thread exchanges lagged data after ordinary traffic finishes.
+A sweep uses up to
+``gpu_cbc_sweep_workers + 1`` threads on each rank. OpenSn does not compare this
+number with the hardware threads. If it is larger, the threads share the cores.
+The value must be the same on all MPI ranks. OpenSn ignores the option unless
+``sweep_type="CBC"`` and ``use_gpus=True``.
+
+The number of workers changes only the order in which the GPU solves the
+cells. The results agree to round-off. With ``deterministic_sweeps``, they are
+bitwise identical.
+
+GPU CBC completion events
+-------------------------
+
+Each worker records an event after the last kernel in each submission. The
+worker waits for the event to complete before releasing reflecting followers
+and publishing outgoing angular flux to MPI. The same completion rule applies
+with GPU-aware MPI and host buffers. On HIP, the event uses a system-scope
+release so the completed writes are visible to MPI.
 
 ``time_dependent``
 ------------------
@@ -390,9 +461,9 @@ on each MPI rank. Rebuilds that recreate sweep data use the same setting.
 
 The default, ``0``, uses the OpenSn thread count, which the environment
 variable ``OPENSN_NUM_THREADS`` sets (default ``1``). The option applies to
-sweep ordering setup, CPU and GPU AAH flux-data setup, and host CBC flux-data
-setup. The calling thread handles MPI communication. The thread count does
-not affect the ordering, flux data, or results.
+AAH and CBC ordering and flux-data setup on CPUs and GPUs. The calling thread
+handles MPI communication. The thread count does not affect the ordering,
+flux data, or results.
 
 Setting options after construction
 ----------------------------------
@@ -434,7 +505,7 @@ The sweep types use different schedules.
   the local cells in dependency levels.
 * ``"CBC"`` sweeps a cell when it can read all required face values.
   It queues ordinary outgoing face values as each cell finishes.
-* On CPUs, set ``allow_cycles=True`` in the groupset to permit cycle breaking.
+* Set ``allow_cycles=True`` in the groupset to permit cycle breaking on CPUs and GPUs.
   AAH uses lagged angular flux for selected local dependencies and rank edges.
   CBC uses a weighted feedback arc set to break local cell cycles.
   For a cycle across ranks, CBC cuts selected faces within a strongly
@@ -449,8 +520,10 @@ The sweep types use different schedules.
    When the global cell graph is acyclic, CBC uses current angular flux on
    every interior face with either ``allow_cycles`` setting.
 
-GPU ``CBC`` (``CBCD``) requires an acyclic cell graph.
-Both ``AAH`` and ``CBC`` support transient mode.
+Device CBC keeps spatial lagged angular flux on the GPU. Without GPU-aware MPI, it
+uses pinned host memory to transfer lagged flux between ranks.
+
+Both ``AAH`` and ``CBC`` support transient mode on CPUs.
 Both ``AAH`` and ``CBC`` are available for CPU curvilinear
 :py:class:`pyopensn.solver.DiscreteOrdinatesCurvilinearProblem` solves.
 
@@ -494,7 +567,6 @@ Current restrictions:
 * curvilinear problems do not support GPU acceleration,
 * time-dependent problems do not support GPU acceleration,
 * ``options.fused_aao_sweep=True`` requires ``sweep_type="AAH"``.
-* GPU ``"CBC"`` requires an acyclic cell graph.
 
 Most users should treat this as a deployment choice after the base problem is
 already running correctly on the CPU.
