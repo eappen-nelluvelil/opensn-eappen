@@ -320,13 +320,15 @@ Post-processors
 
    post.VolumePostprocessor
    post.CrossSectionSensitivityPostprocessor
+   post.SurfacePostprocessor
 
 
 Cross section
 -------------
 
 CEPXS-BFP charged-particle CSDA data is loaded through
-``xs.MultiGroupXS.LoadFromCEPXS(..., csda_format=True)`` and enabled for
+``xs.MultiGroupXS.LoadFromCEPXS(..., csda_format=True)``, and Radiant.jl
+FMAC-M data through ``xs.MultiGroupXS.LoadFromRadiant``. CSDA is enabled for
 ``solver.DiscreteOrdinatesProblem`` with ``options={"csda_enabled": True}``.
 See :doc:`/userguide/csda` for the supported workflow, restrictions, and
 balance/output names.
@@ -350,17 +352,17 @@ Problem
    1. Set ``options={'adjoint': ...}`` in the problem constructor.
    2. Call ``problem.SetAdjoint(...)`` after construction.
 
-   A mode transition triggers:
+   A mode change clears point and volumetric sources and source moments,
+   replaces isotropic and arbitrary boundary sources with vacuum, and zeros
+   the fluxes and precursor concentrations. Vacuum and reflecting boundaries
+   are preserved. Before solving, supply the driving terms for the new mode.
+   With ``use_source_moments=True``, read new source moments.
+   See :doc:`/userguide/adjoint_response`.
 
-   - reinitializes the problem's materials in the new mode (a transition to
-     forward mode leaves the mapped cross-section objects in adjoint mode, and
-     the problem reads their forward data),
-   - clears point and volumetric sources,
-   - clears boundary conditions,
-   - zeros scalar and angular flux state.
-
-   The block-id to cross-section map is preserved. After switching mode, reapply
-   the desired driving terms (sources and boundaries) before solving.
+   OpenSn reinitializes the materials for the new mode and preserves the
+   block-id to cross-section map. When switching back to forward mode, the
+   problem reads the forward data of the mapped cross-section objects even
+   though those objects stay in adjoint mode.
 
    Adjoint mode is applied to the mapped ``MultiGroupXS`` objects themselves,
    which builds their transposed transfer and production data. The transport
@@ -528,8 +530,8 @@ Logging
 -------
 
 These functions write to the OpenSn log, which starts every line with the rank
-and the elapsed program time. In the module mode they are in
-``pyopensn.context``. In the console mode they are available without an import.
+and the elapsed program time. They are in ``pyopensn.context`` in the console
+and the module.
 
 .. autosummary::
    :toctree: generated
@@ -544,10 +546,10 @@ and the elapsed program time. In the module mode they are in
 Settings
 --------
 
-.. important::
+.. note::
 
-   Functions in this section are only available to the module mode. For the
-   console mode, refer to ``opensn --help`` for more information.
+   In the console, the command-line options listed by ``opensn --help`` also
+   set these.
 
 Logs
 ^^^^
@@ -581,4 +583,3 @@ Argument vector
    :template: noinit.rst
 
    context.InitializeWithArgv
-   context.Finalize

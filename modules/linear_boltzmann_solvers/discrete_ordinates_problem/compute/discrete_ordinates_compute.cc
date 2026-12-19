@@ -14,7 +14,9 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <sstream>
 #include <map>
+#include <span>
 #include <utility>
 #include <unordered_set>
 
@@ -32,10 +34,17 @@ ComputeSignedRelativeBalance(const double gain, const double balance)
   return balance == 0.0 ? 0.0 : std::copysign(std::numeric_limits<double>::infinity(), balance);
 }
 
+/**
+ * Integral over boundary face `f` of the incoming angular flux of groupset-local group `g`. The
+ * incoming angular flux is the one the last solve recorded (RecordBoundaryInflow()), which is what
+ * its sweeps used and so matches their outflow tallies. Without a record, it is read from the
+ * boundary as it is now, except that with source moments the sweeps apply no boundary source, so
+ * a boundary that is not reflecting contributes zero.
+ */
 double
-GetInflow(const Cell& cell,
+GetInflow(const DiscreteOrdinatesProblem& do_problem,
+          const Cell& cell,
           const CellMapping& cell_mapping,
-          const std::vector<UnitCellMatrices>& unit_cell_matrices,
           const CellFace& face,
           const std::shared_ptr<AngularQuadrature> quadrature,
           SweepBoundary& boundary,
@@ -43,10 +52,18 @@ GetInflow(const Cell& cell,
           int gs_id,
           unsigned int g)
 {
-  const auto& fe_vals = unit_cell_matrices.at(cell.local_id);
+  const auto& fe_vals = do_problem.GetUnitCellMatrices().at(cell.local_id);
   const auto& int_f_shape_i = fe_vals.intS_shapeI[f];
   const unsigned int num_face_nodes = cell_mapping.GetNumFaceNodes(f);
   const size_t num_angles = quadrature->GetNumAngles();
+  const bool has_record = do_problem.HasBoundaryInflow();
+
+  // A mixed angular flux makes the caller throw after its reduction, so the inflow is not needed.
+  // A step that failed while recording may also have left the record incomplete.
+  if (do_problem.IsAngularFluxMixed())
+    return 0.0;
+  if (not has_record and do_problem.GetOptions().use_src_moments and not boundary.IsReflecting())
+    return 0.0;
 
   double inflow = 0.0;
   for (size_t n = 0; n < num_angles; ++n)
@@ -61,13 +78,33 @@ GetInflow(const Cell& cell,
     for (unsigned int fi = 0; fi < num_face_nodes; ++fi)
     {
       const unsigned int i = cell_mapping.MapFaceNode(f, fi);
-      const double* psi_ptr = boundary.PsiIncoming(cell.local_id, f, fi, n, gs_id, g);
-      const double psi_inc = (psi_ptr != nullptr) ? *psi_ptr : 0.0;
+      double psi_inc = 0.0;
+      if (has_record)
+        psi_inc = do_problem.GetBoundaryInflow(
+          static_cast<unsigned int>(gs_id), cell.local_id, f, fi, static_cast<unsigned int>(n), g);
+      else
+      {
+        const double* psi_ptr = boundary.PsiIncoming(cell.local_id, f, fi, n, gs_id, g);
+        psi_inc = (psi_ptr != nullptr) ? *psi_ptr : 0.0;
+      }
       inflow += mu * weight * int_f_shape_i(i) * psi_inc;
     }
   }
 
   return inflow;
+}
+
+/**
+ * Throws on every rank if the flag that ends `global` after a sum reduction shows that the stored
+ * angular flux mixes two time levels on any rank (IsAngularFluxMixed()).
+ */
+void
+CheckLeakageAngularFluxNotMixed(const std::vector<double>& global)
+{
+  OpenSnInvalidArgumentIf(
+    global.back() > 0.0,
+    "ComputeLeakage: a time step failed after its sweeps began to overwrite the angular flux, so "
+    "the stored solution mixes two time levels. Complete a solve before computing the leakage.");
 }
 
 /**
@@ -127,40 +164,101 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
   const auto& phi_e_new_local = do_problem.GetPhiENewLocal();
   const auto time_dependent = do_problem.IsTimeDependent();
   const auto dt = time_dependent ? do_problem.GetTimeStep() : 0.0;
-  const auto& psi_new_local = do_problem.GetPsiNewLocal();
-  const auto& psi_old_local = do_problem.GetPsiOldLocal();
-  const auto& first_collision_source = do_problem.GetFirstCollisionSourceMoments();
+  const auto& psi_local = std::as_const(do_problem).GetPsiNewLocal();
 
-  // Get material source
-  // This is done using the SetSource routine because it allows a lot of flexibility. Each call
-  // adds only to its groupset's block, so the sources are built directly in mat_src and the
-  // problem's source moments are left untouched.
-  std::vector<double> mat_src(phi_new_local.size(), 0.0);
-  const GroupsetBlockedSpan<double> mat_src_blocks(mat_src, do_problem.GetFluxMomentLayout());
-  for (const auto& groupset : groupsets)
-    active_set_source_fn(groupset,
-                         mat_src_blocks,
-                         phi_new_vector.ConstBlocks(),
-                         APPLY_FIXED_SOURCES | APPLY_AGS_FISSION_SOURCES |
-                           APPLY_WGS_FISSION_SOURCES | APPLY_PREVIOUS_PRECURSOR_SOURCES);
+  // Material source production. The sources are built with the source function, which is
+  // flexible, and which adds only to its groupset's block. So the sources of one groupset at a time
+  // are built in a buffer of one block, and the problem's source moments are left untouched. The
+  // production uses only the scalar moment of the source.
+  double local_production = 0.0;
+  double local_csda_energy_production = 0.0;
+  {
+    std::vector<double> block_src;
+    std::vector<std::span<double>> src_blocks(phi_new_vector.GetNumBlocks());
+    for (const auto& groupset : groupsets)
+    {
+      const auto block = do_problem.GetFluxBlock(groupset);
+      block_src.assign(phi_new_vector.GetBlockSize(block), 0.0);
+      std::fill(src_blocks.begin(), src_blocks.end(), std::span<double>());
+      src_blocks[block] = block_src;
+      active_set_source_fn(groupset,
+                           GroupsetBlockedSpan<double>(src_blocks),
+                           phi_new_vector.ConstBlocks(),
+                           APPLY_FIXED_SOURCES | APPLY_AGS_FISSION_SOURCES |
+                             APPLY_WGS_FISSION_SOURCES | APPLY_PREVIOUS_PRECURSOR_SOURCES);
+      const auto offset = phi_new_vector.GetBlockOffset(block);
+      for (const auto& cell : grid->GetLocalCells())
+      {
+        const auto& transport_view = cell_transport_views[cell->local_id];
+        const auto& IntV_shapeI = unit_cell_matrices[cell->local_id].intV_shapeI;
+        const size_t num_nodes = transport_view.GetNumNodes();
+        for (size_t i = 0; i < num_nodes; ++i)
+          for (auto g = groupset.first_group; g <= groupset.last_group; ++g)
+          {
+            // The first-collision source of an uncollided flux is passed in the source moments,
+            // which this does not include. The uncollided source rate counts it.
+            const auto imap = transport_view.MapDOF(i, 0, g);
+            const double q_0g = block_src[imap - offset];
+            local_production += q_0g * IntV_shapeI(i);
+            if (options.csda_enabled)
+              local_csda_energy_production += energy.centers[g] * q_0g * IntV_shapeI(i);
+          }
+      }
+    }
+  }
+
+  // The boundary inflow is the one the last solve recorded, which is what its sweeps used and so
+  // matches their outflow tallies, with the boundary types of that solve. Without a record, the
+  // boundaries are read as they are now, and with source moments the sweeps applied no boundary
+  // source. A rank with a mixed angular flux skips the record, which a step that failed while
+  // recording may have left incomplete.
+  const bool use_record = do_problem.HasBoundaryInflow() and not do_problem.IsAngularFluxMixed();
+  const auto IsReflecting = [&](const uint64_t bid)
+  {
+    return use_record ? do_problem.GetBoundaryInflowType(bid) == LBSBoundaryType::REFLECTING
+                      : sweep_boundaries.at(bid)->IsReflecting();
+  };
+  const bool boundary_sources_suppressed = not use_record and options.use_src_moments;
 
   // Adjoint absorption per cross-section object, built on first use.
   const bool adjoint = do_problem.IsAdjoint();
   std::map<const MultiGroupXS*, std::vector<double>> adjoint_sigma_a;
 
+  // Absorption accounts for all material groups. If the solve stops earlier, scattering out
+  // of the modeled interval has no matching source. Use the same P0 orientation as the solve.
+  std::map<const MultiGroupXS*, std::vector<double>> inactive_transfer;
+  for (const auto& [block_id, xs] : block_id_to_xs_map)
+  {
+    if (xs->GetNumGroups() <= num_groups or inactive_transfer.contains(xs.get()))
+      continue;
+
+    auto& rate = inactive_transfer[xs.get()];
+    rate.assign(num_groups, 0.0);
+    const auto& scatter = xs->GetTransferMatrices(adjoint);
+    if (not scatter.empty())
+    {
+      const auto& S0 = scatter.front();
+      for (size_t to = num_groups; to < S0.GetNumRows(); ++to)
+        for (const auto& [_, from, value] : S0.Row(to))
+          if (from < num_groups)
+            rate[from] += value;
+    }
+  }
+  double local_inactive_transfer = 0.0;
+
   // Compute absorption, material-source and in-flow
   double local_out_flow = 0.0;
   double local_in_flow = 0.0;
+  double local_net_in_flow = 0.0;
   double local_absorption = 0.0;
-  double local_production = 0.0;
   double local_initial = 0.0;
   double local_final = 0.0;
   double local_csda_particle_deposition = 0.0;
   double local_csda_energy_collision_loss = 0.0;
   double local_csda_energy_continuous_loss = 0.0;
-  double local_csda_energy_production = 0.0;
   double local_csda_energy_in_flow = 0.0;
   double local_csda_energy_out_flow = 0.0;
+  double local_csda_energy_net_in_flow = 0.0;
 
   // CSDA per-material data, built once on the first local cell of each block.
   struct CSDAMaterialData
@@ -215,7 +313,7 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
       {
         const auto& bndry = sweep_boundaries.at(face.neighbor_id);
 
-        if (bndry->IsReflecting())
+        if (IsReflecting(face.neighbor_id))
         {
           for (unsigned int g = 0; g < num_groups; ++g)
           {
@@ -225,7 +323,7 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
               local_csda_energy_in_flow += energy.centers[g] * outflow;
           }
         }
-        else
+        else if (not boundary_sources_suppressed)
         {
           for (const auto& groupset : groupsets)
           {
@@ -245,11 +343,29 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
                   for (unsigned int gsg = 0; gsg < groupset.GetNumGroups(); ++gsg)
                   {
                     const auto g = groupset.first_group + gsg;
-                    const double psi =
-                      *bndry->PsiIncoming(cell->local_id, f, fi, n, groupset.id, gsg);
-                    local_in_flow -= mu * wt * psi * IntFi_shapeI;
+                    double psi = 0.0;
+                    if (use_record)
+                      psi = do_problem.GetBoundaryInflow(groupset.id,
+                                                         cell->local_id,
+                                                         static_cast<unsigned int>(f),
+                                                         static_cast<unsigned int>(fi),
+                                                         static_cast<unsigned int>(n),
+                                                         gsg);
+                    else
+                    {
+                      const double* incoming =
+                        bndry->PsiIncoming(cell->local_id, f, fi, n, groupset.id, gsg);
+                      psi = incoming != nullptr ? *incoming : 0.0;
+                    }
+                    const double inflow = -mu * wt * psi * IntFi_shapeI;
+                    local_in_flow += inflow;
+                    local_net_in_flow += inflow;
                     if (compute_csda_energy_balance)
-                      local_csda_energy_in_flow -= energy.centers[g] * mu * wt * psi * IntFi_shapeI;
+                    {
+                      const double energy_inflow = energy.centers[g] * inflow;
+                      local_csda_energy_in_flow += energy_inflow;
+                      local_csda_energy_net_in_flow += energy_inflow;
+                    }
                   } // for group
                 } // for fi
               } // if mu < 0
@@ -259,22 +375,33 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
       } // if boundary
     } // for f
 
-    // Outflow: Only physical boundary leakage contributes to the global particle balance.
+    // Report the gross outflow on every boundary. Reflecting faces have zero net current.
     for (size_t f = 0; f < cell->faces.size(); ++f)
       if (not cell->faces[f].has_neighbor)
+      {
+        const bool reflecting = IsReflecting(cell->faces[f].neighbor_id);
         for (unsigned int g = 0; g < num_groups; ++g)
         {
           const double outflow = outflow_view.Get(f, g);
           local_out_flow += outflow;
+          if (not reflecting)
+            local_net_in_flow -= outflow;
           if (compute_csda_energy_balance)
-            local_csda_energy_out_flow += energy.centers[g] * outflow;
+          {
+            const double energy_outflow = energy.centers[g] * outflow;
+            local_csda_energy_out_flow += energy_outflow;
+            if (not reflecting)
+              local_csda_energy_net_in_flow -= energy_outflow;
+          }
         }
+      }
 
     // Absorption and sources
     const auto& xs = transport_view.GetXS();
     if (adjoint and not adjoint_sigma_a.contains(&xs))
       adjoint_sigma_a[&xs] = ComputeAdjointAbsorption(xs);
     const auto& sigma_a = adjoint ? adjoint_sigma_a.at(&xs) : xs.GetSigmaAbsorption();
+    const auto transfer = inactive_transfer.find(&xs);
     const auto& inv_vel = xs.GetInverseVelocity();
     const auto& stopping_power = xs_data->GetStoppingPower();
     for (size_t i = 0; i < num_nodes; ++i)
@@ -283,19 +410,24 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
       {
         auto imap = transport_view.MapDOF(i, 0, g);
         double phi_0g = phi_new_local[imap];
-        double q_0g = mat_src[imap];
-        if (do_problem.HasUncollidedFlux())
-          q_0g -= first_collision_source[imap];
-
         const double abs_contrib = sigma_a[g] * phi_0g * IntV_shapeI(i);
         local_absorption += abs_contrib;
-        local_production += q_0g * IntV_shapeI(i);
-        if (compute_csda_energy_balance)
-        {
-          local_csda_energy_production += energy.centers[g] * q_0g * IntV_shapeI(i);
-        }
+        if (transfer != inactive_transfer.end())
+          local_inactive_transfer += transfer->second[g] * phi_0g * IntV_shapeI(i);
       } // for g
     } // for i
+
+    // Annihilation photons of positrons slowing down through the cutoff, as emitted in the solve.
+    const auto& annihilations = do_problem.GetCSDAAnnihilations();
+    for (size_t a = 0; a < annihilations.size(); ++a)
+      for (size_t i = 0; i < num_nodes; ++i)
+      {
+        const double emitted =
+          do_problem.GetCSDAAnnihilationSource()[a][discretization.MapDOFLocal(*cell, i)] *
+          IntV_shapeI(i);
+        local_production += emitted;
+        local_csda_energy_production += energy.centers[annihilations[a].photon_group] * emitted;
+      }
 
     if (compute_csda_energy_balance)
     {
@@ -369,45 +501,42 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
         const auto num_angles = quad->GetNumAngles();
         const auto first_grp = groupset.first_group;
         const auto num_gs_groups = groupset.GetNumGroups();
-        const size_t groupset_angle_group_stride =
-          groupset.psi_uk_man_.GetNumberOfUnknowns() * num_gs_groups;
-        const size_t groupset_group_stride = num_gs_groups;
-        const size_t base = discretization.MapDOFLocal(*cell, 0, groupset.psi_uk_man_, 0, 0);
-
         for (size_t i = 0; i < num_nodes; ++i)
         {
-          for (size_t gsg = 0; gsg < num_gs_groups; ++gsg)
+          for (unsigned int gsg = 0; gsg < num_gs_groups; ++gsg)
           {
-            double phi_old = 0.0;
-            double phi_new = 0.0;
+            // Between time steps the stored angular flux is the state at the current time, so
+            // the initial and final inventories are equal.
+            double phi = 0.0;
             for (size_t n = 0; n < num_angles; ++n)
             {
-              const size_t imap =
-                base + i * groupset_angle_group_stride + n * groupset_group_stride;
-              const double wt = quad->GetWeight(n);
-              phi_old += wt * psi_old_local[groupset.id][imap + gsg];
-              phi_new += wt * psi_new_local[groupset.id][imap + gsg];
+              const auto c = cell->local_id;
+              const auto d = static_cast<std::uint32_t>(n);
+              const auto node = static_cast<std::uint32_t>(i);
+              phi += quad->GetWeight(n) * psi_local.Get(c, d, groupset.id, gsg, node);
             }
 
             const auto g = first_grp + gsg;
             const double val = inv_vel[g] * IntV_shapeI(i);
-            local_initial += val * phi_old;
-            local_final += val * phi_new;
+            local_initial += val * phi;
+            local_final += val * phi;
           }
         }
       }
     }
   } // for cell
 
-  // Compute local balance
-  double local_balance = local_production + local_in_flow - local_absorption - local_out_flow;
+  // Reduce net boundary current separately so large reflected partial currents cannot hide
+  // smaller source, absorption, or non-reflecting boundary contributions.
   std::vector<double> local_balance_table = {
-    local_absorption, local_production, local_in_flow, local_out_flow, local_balance};
+    local_absorption, local_production, local_in_flow, local_out_flow, local_net_in_flow};
   if (time_dependent)
   {
     local_balance_table.push_back(local_initial);
     local_balance_table.push_back(local_final);
   }
+  if (not inactive_transfer.empty())
+    local_balance_table.push_back(local_inactive_transfer);
   // Report physical rates: curvilinear unit integrals omit the angular extent (2*pi in RZ).
   const double measure_scale = IntegralMeasureScale(grid->GetCoordinateSystem());
   for (auto& value : local_balance_table)
@@ -422,15 +551,21 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
   double global_production = global_balance_table.at(1);
   double global_in_flow = global_balance_table.at(2);
   double global_out_flow = global_balance_table.at(3);
-  double global_balance = global_balance_table.at(4);
+  double global_net_in_flow = global_balance_table.at(4);
   std::optional<double> uncollided_outflow_rate;
   if (do_problem.HasUncollidedFlux())
   {
     uncollided_outflow_rate = do_problem.GetUncollidedOutflowRate();
     global_production += do_problem.GetUncollidedSourceRate();
     global_out_flow += do_problem.GetUncollidedOutflowRate();
-    global_balance = global_production + global_in_flow - (global_absorption + global_out_flow);
+    global_net_in_flow -= do_problem.GetUncollidedOutflowRate();
   }
+  global_production *= scaling_factor;
+  std::optional<double> inactive_transfer_rate;
+  if (not inactive_transfer.empty())
+    inactive_transfer_rate = global_balance_table.back();
+  const double global_balance = (global_production - global_absorption) + global_net_in_flow -
+                                inactive_transfer_rate.value_or(0.0);
   double global_initial = 0.0;
   double global_final = 0.0;
   double global_csda_particle_deposition = 0.0;
@@ -455,7 +590,8 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
                                                            local_csda_energy_continuous_loss,
                                                            local_csda_energy_production,
                                                            local_csda_energy_in_flow,
-                                                           local_csda_energy_out_flow};
+                                                           local_csda_energy_out_flow,
+                                                           local_csda_energy_net_in_flow};
     std::vector<double> global_csda_energy_balance_table(local_csda_energy_balance_table.size(),
                                                          0.0);
     mpi_comm.all_reduce(local_csda_energy_balance_table.data(),
@@ -468,35 +604,13 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
     global_csda_energy_in_flow = global_csda_energy_balance_table.at(3);
     global_csda_energy_out_flow = global_csda_energy_balance_table.at(4);
 
+    global_csda_energy_production *= scaling_factor;
+    const double global_csda_energy_net_in_flow = global_csda_energy_balance_table.at(5);
     csda_particle_deposition_rate = global_csda_particle_deposition;
-    csda_particle_balance = global_production + global_in_flow -
-                            (global_absorption + global_out_flow + global_csda_particle_deposition);
-    csda_energy_balance = global_csda_energy_production + global_csda_energy_in_flow -
-                          (global_csda_energy_out_flow + global_csda_energy_collision_loss +
-                           global_csda_energy_continuous_loss);
-  }
-
-  if (scaling_factor != 1.0)
-  {
-    global_production *= scaling_factor;
-    global_balance = global_production + global_in_flow - (global_absorption + global_out_flow);
-    if (csda_particle_balance.has_value())
-    {
-      csda_particle_balance =
-        global_production + global_in_flow -
-        (global_absorption + global_out_flow + global_csda_particle_deposition);
-    }
-    if (csda_energy_balance.has_value())
-    {
-      global_csda_energy_production *= scaling_factor;
-      csda_energy_balance = global_csda_energy_production + global_csda_energy_in_flow -
-                            (global_csda_energy_out_flow + global_csda_energy_collision_loss +
-                             global_csda_energy_continuous_loss);
-    }
-  }
-
-  if (options.csda_enabled)
-  {
+    csda_particle_balance = global_balance - global_csda_particle_deposition;
+    csda_energy_balance = (global_csda_energy_production - global_csda_energy_collision_loss -
+                           global_csda_energy_continuous_loss) +
+                          global_csda_energy_net_in_flow;
     csda_particle_balance = ComputeSignedRelativeBalance(global_production + global_in_flow,
                                                          csda_particle_balance.value());
     csda_energy_balance = ComputeSignedRelativeBalance(
@@ -533,7 +647,8 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
                              predicted_inventory_change,
                              actual_inventory_change,
                              inventory_residual,
-                             uncollided_outflow_rate};
+                             uncollided_outflow_rate,
+                             inactive_transfer_rate};
     opensn::mpi_comm.barrier();
     return table;
   }
@@ -555,12 +670,21 @@ ComputeBalanceTable(DiscreteOrdinatesProblem& do_problem,
           std::nullopt,
           std::nullopt,
           std::nullopt,
-          uncollided_outflow_rate};
+          uncollided_outflow_rate,
+          inactive_transfer_rate};
 }
 
 void
 LogBalanceTable(const BalanceTable& table, const double dt)
 {
+  std::string inactive_line;
+  if (table.inactive_transfer_rate.has_value())
+  {
+    std::ostringstream line;
+    line << std::setprecision(6) << std::scientific
+         << " Inactive transfer rate      = " << table.inactive_transfer_rate.value() << "\n";
+    inactive_line = line.str();
+  }
   if (table.initial_inventory.has_value())
   {
     log.Log() << "\nTimestep balance (dt = " << std::setprecision(6) << std::fixed << dt << "):\n"
@@ -569,7 +693,7 @@ LogBalanceTable(const BalanceTable& table, const double dt)
               << " In-flow rate                = " << table.inflow_rate << "\n"
               << " Absorption rate             = " << table.absorption_rate << "\n"
               << " Out-flow rate               = " << table.outflow_rate << "\n"
-              << " Balance                     = " << table.balance << "\n"
+              << inactive_line << " Balance                     = " << table.balance << "\n"
               << " Initial inventory           = " << table.initial_inventory.value() << "\n"
               << " Final inventory             = " << table.final_inventory.value_or(0.0) << "\n"
               << " Predicted inventory change  = " << table.predicted_inventory_change.value_or(0.0)
@@ -597,7 +721,7 @@ LogBalanceTable(const BalanceTable& table, const double dt)
     if (table.uncollided_outflow_rate.has_value())
       log.Log() << "  of which uncollided        = " << table.uncollided_outflow_rate.value()
                 << "\n";
-    log.Log() << " Balance                     = " << table.balance << "\n\n";
+    log.Log() << inactive_line << " Balance                     = " << table.balance << "\n\n";
   }
 }
 
@@ -616,14 +740,15 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem,
                const unsigned int groupset_id,
                const uint64_t boundary_id)
 {
-  OpenSnInvalidArgumentIf(groupset_id >= do_problem.GetNumGroupsets(), "Invalid groupset id.");
+  OpenSnInvalidArgumentIf(groupset_id >= do_problem.GetNumGroupsets(),
+                          "ComputeLeakage: groupset " + std::to_string(groupset_id) +
+                            " does not exist.");
 
   const auto& grid = do_problem.GetGrid();
   const auto& sdm = do_problem.GetSpatialDiscretization();
   const auto& groupset = do_problem.GetGroupset(groupset_id);
   const auto& cell_transport_views = do_problem.GetCellTransportViews();
   const auto& cell_outflow_views = do_problem.GetCellOutflowViews();
-  const auto& unit_cell_matrices = do_problem.GetUnitCellMatrices();
   const auto& sweep_boundaries = do_problem.GetSweepBoundaries();
   const auto& quad = groupset.quadrature;
   const auto num_gs_groups = groupset.GetNumGroups();
@@ -648,8 +773,8 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem,
         {
           auto g = gsi + gsg;
           local_leakage[gsg] += outflow_view.Get(f, g);
-          local_leakage[gsg] += GetInflow(
-            *cell, cell_mapping, unit_cell_matrices, face, quad, bndry, f, groupset.id, gsg);
+          local_leakage[gsg] +=
+            GetInflow(do_problem, *cell, cell_mapping, face, quad, bndry, f, groupset.id, gsg);
         }
       }
     }
@@ -660,12 +785,16 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem,
   for (auto& value : local_leakage)
     value *= measure_scale;
 
-  // Reduce
-  std::vector<double> global_leakage(num_gs_groups, 0.0);
+  // Reduce. The last entry flags a mixed angular flux, which is local, so that every rank learns
+  // from the same reduction whether any rank has it.
+  local_leakage.push_back(do_problem.IsAngularFluxMixed() ? 1.0 : 0.0);
+  std::vector<double> global_leakage(local_leakage.size(), 0.0);
   mpi_comm.all_reduce(local_leakage.data(),
-                      static_cast<int>(num_gs_groups),
+                      static_cast<int>(local_leakage.size()),
                       global_leakage.data(),
                       mpi::op::sum<double>());
+  CheckLeakageAngularFluxNotMixed(global_leakage);
+  global_leakage.pop_back();
 
   return global_leakage;
 }
@@ -684,7 +813,6 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem, const std::vector<uint64_t>
   const auto& groupsets = do_problem.GetGroupsets();
   const auto& cell_transport_views = do_problem.GetCellTransportViews();
   const auto& cell_outflow_views = do_problem.GetCellOutflowViews();
-  const auto& unit_cell_matrices = do_problem.GetUnitCellMatrices();
   const auto& sweep_boundaries = do_problem.GetSweepBoundaries();
 
   std::map<uint64_t, std::vector<double>> local_leakage;
@@ -715,8 +843,8 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem, const std::vector<uint64_t>
           {
             auto group_num = groupset.first_group + g;
             local_leakage[face.neighbor_id][group_num] += outflow_view.Get(f, group_num);
-            local_leakage[face.neighbor_id][group_num] += GetInflow(
-              *cell, cell_mapping, unit_cell_matrices, face, quad, bndry, f, groupset.id, g);
+            local_leakage[face.neighbor_id][group_num] +=
+              GetInflow(do_problem, *cell, cell_mapping, face, quad, bndry, f, groupset.id, g);
           }
         }
       }
@@ -725,7 +853,7 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem, const std::vector<uint64_t>
 
   // Serialize in user-requested order
   std::vector<double> local_data;
-  local_data.reserve(boundary_ids.size() * num_groups);
+  local_data.reserve(boundary_ids.size() * num_groups + 1);
   for (const auto& bid : boundary_ids)
   {
     const auto& vec = local_leakage.at(bid);
@@ -737,10 +865,13 @@ ComputeLeakage(DiscreteOrdinatesProblem& do_problem, const std::vector<uint64_t>
   for (auto& value : local_data)
     value *= measure_scale;
 
-  // Reduce
+  // Reduce. The last entry flags a mixed angular flux, which is local, so that every rank learns
+  // from the same reduction whether any rank has it.
+  local_data.push_back(do_problem.IsAngularFluxMixed() ? 1.0 : 0.0);
   auto count = static_cast<const int>(local_data.size());
   std::vector<double> global_data(count, 0.0);
   mpi_comm.all_reduce(local_data.data(), count, global_data.data(), mpi::op::sum<double>());
+  CheckLeakageAngularFluxNotMixed(global_data);
 
   // Unpack in user-requested order
   std::map<uint64_t, std::vector<double>> global_leakage;

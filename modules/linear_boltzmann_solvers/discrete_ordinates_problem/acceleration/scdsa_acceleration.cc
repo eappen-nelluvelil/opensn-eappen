@@ -20,6 +20,7 @@ InputParameters
 SCDSAAcceleration::GetInputParameters()
 {
   auto params = DiscreteOrdinatesKEigenAcceleration::GetInputParameters();
+  AddDiffusionIterationParameters(params);
 
   params.AddOptionalParameter("sdm", "pwld", "Spatial discretization");
 
@@ -33,11 +34,16 @@ SCDSAAcceleration::GetInputParameters()
 std::shared_ptr<SCDSAAcceleration>
 SCDSAAcceleration::Create(const ParameterBlock& params)
 {
-  return CreateObject<SCDSAAcceleration>("lbs::SCDSAAcceleration", params);
+  return CreateObject<SCDSAAcceleration>("SCDSAAcceleration", params);
 }
 
 SCDSAAcceleration::SCDSAAcceleration(const InputParameters& params)
-  : DiscreteOrdinatesKEigenAcceleration(params), sdm_(params.GetParamValue<std::string>("sdm"))
+  : DiscreteOrdinatesKEigenAcceleration(params),
+    sdm_(params.GetParamValue<std::string>("sdm")),
+    l_abs_tol_(params.GetParamValue<double>("l_abs_tol")),
+    max_iters_(params.GetParamValue<unsigned int>("max_iters")),
+    pi_max_its_(params.GetParamValue<int>("pi_max_its")),
+    pi_k_tol_(params.GetParamValue<double>("pi_k_tol"))
 {
 }
 
@@ -45,7 +51,7 @@ void
 SCDSAAcceleration::CheckRequirements(std::vector<std::string>& errors) const
 {
   RequireSingleGroupset(errors);
-  RequireMultipleAAHSweeps(errors);
+  RequireMultipleSweeps(errors);
   // The PWLC correction diverges in 1D spherical geometry; the PWLD (MIP) correction converges.
   if (sdm_ == "pwlc" and do_problem_.GetGeometryType() == GeometryType::ONED_SPHERICAL)
     errors.emplace_back(GetName() + ": sdm=\"pwlc\" is not supported in 1D spherical geometry; "
@@ -57,7 +63,8 @@ SCDSAAcceleration::Initialize()
 {
   front_wgs_solver_ = do_problem_.GetWGSSolver(front_gs_.id);
   front_wgs_context_ = std::dynamic_pointer_cast<WGSContext>(front_wgs_solver_->GetContext());
-  OpenSnLogicalErrorIf(not front_wgs_context_, ": Casting failed");
+  OpenSnLogicalErrorIf(not front_wgs_context_,
+                       "SCDSA: the front groupset solver has no WGS context.");
 
   // Make UnknownManager
   const auto num_gs_groups = front_gs_.GetNumGroups();
@@ -68,10 +75,8 @@ SCDSAAcceleration::Initialize()
   const auto bcs = TranslateBCs(do_problem_.GetSweepBoundaries(), DSABoundaryClosure::DIRICHLET);
 
   // Make xs map
-  const auto matid_2_mgxs_map = PackGroupsetXS(do_problem_.GetBlockID2XSMap(),
-                                               front_gs_.first_group,
-                                               front_gs_.last_group,
-                                               do_problem_.GetOptions().adjoint);
+  const auto matid_2_mgxs_map =
+    PackGroupsetXS(do_problem_, front_gs_.first_group, front_gs_.last_group);
 
   // Create solver
   const auto& sdm = do_problem_.GetSpatialDiscretization();
@@ -144,7 +149,7 @@ SCDSAAcceleration::PreExecute()
   // If using multiple sweeps, the algorithm requires a delta-phi between two
   // successive iterations. This is not possible to obtain with the standard solve
   // routine.  Instead, a follow-up sweep is performed after the groupset solve, so each
-  // outer iteration does one sweep more than the groupset's l_max_its.
+  // outer iteration does one sweep more than the groupset solve.
   extra_sweep_ = front_gs_.max_iterations > 1;
 }
 

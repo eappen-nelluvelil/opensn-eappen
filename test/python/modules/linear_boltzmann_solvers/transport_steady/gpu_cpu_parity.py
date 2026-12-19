@@ -14,13 +14,12 @@ from mpi4py import MPI
 rank = MPI.COMM_WORLD.rank
 size = MPI.COMM_WORLD.size
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 
 def solve(sweep_type, use_gpus, fused_aao_sweep=False):
@@ -56,11 +55,11 @@ def solve(sweep_type, use_gpus, fused_aao_sweep=False):
             {"name": "xmin", "type": "isotropic", "group_strength": [0.25]},
             {"name": "ymin", "type": "reflecting"},
         ],
-        options={"max_ags_iterations": 1, "fused_aao_sweep": fused_aao_sweep},
+        options={"fused_aao_sweep": fused_aao_sweep},
         sweep_type=sweep_type,
         use_gpus=use_gpus,
     )
-    solver = SteadyStateSourceSolver(problem=problem, compute_balance=True)
+    solver = SteadyStateSourceSolver(problem=problem, compute_balance=True, max_ags_iterations=1)
     solver.Initialize()
     solver.Execute()
     return list(problem.GetPhiNewLocal()), solver.ComputeBalanceTable()["balance"]

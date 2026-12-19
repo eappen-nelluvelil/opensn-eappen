@@ -94,16 +94,110 @@ negligible next to the scalar flux, such as an anisotropic moment of an
 isotropic solution, holds only round-off; relative to its own magnitude, its
 change would not settle until the iterate is stationary to machine precision.
 These changes are not squared, so no square root is taken. The estimate is
-zero on the first iteration and is otherwise the larger of the last two
-ratios, so that one unusually small ratio of an irregularly converging
-(for example, DSA-accelerated) iteration does not end it early. For the same
+the single ratio on the second iteration and is otherwise the larger of the
+last two ratios, clamped to :math:`[0, 1]`, so that one unusually small ratio
+of an irregularly converging (for example, DSA-accelerated) iteration does not
+end it early. One change does not measure a rate. On the first iteration the
+estimate is zero, except that a classic Richardson solve that follows an
+earlier solve of the same groupset, in a later AGS pass, power iteration or
+time step, continues that iteration and starts from its rate. Its first change
+is then also tested against :math:`(1-\varrho)\,` ``tol``. For the same
 reason the change tested is the larger of the latest change and the change
 expected from the previous one, :math:`\varrho` times the previous change.
 No fixed floor is applied to the tolerance; only changes below the round-off
 level of a relative change (:math:`100\,\epsilon_{\text{machine}}`) pass
 regardless of :math:`\varrho`.
 
-The default AGS check is the pointwise one above. The optional ``l2`` AGS check
+The default AGS check tests a residual instead of a change. With the flux of
+the other groupsets held at their latest values, the system of groupset
+:math:`g` is :math:`(I - T_g)\,\Phi_g = b_g`, where :math:`T_g` applies the
+within-groupset sources and a sweep, and :math:`b_g` is the sweep of every
+other source, including the scattering and fission from the other groupsets.
+:math:`\Phi_g` holds the unknowns of the groupset solve: the flux moments of the
+groupset and, when the sweep lags angular fluxes at reflecting boundaries or in
+sweep cycles, those angular fluxes. The norms below are taken over all of them.
+Each groupset solve starts from the current :math:`\Phi_g` and measures the
+residual of that iterate before it iterates,
+
+.. math:: r_g = b_g - (I - T_g)\,\Phi_g \,,
+
+which is the change that one sweep would make. The PETSc inner methods measure
+:math:`\|r_g\|_2 / \|b_g\|_2`, or with a left preconditioner :math:`P` the
+ratio :math:`\|P r_g\|_2 / \|P b_g\|_2`, which is the quantity that their own
+tolerance bounds. When the norm in the denominator is at most :math:`10^{-25}`,
+the residual is not divided by it. A single PETSc Richardson iteration
+(``l_max_its = 1``) only sweeps, :math:`\Phi_g' = T_g\,\Phi_g + b_g`, and
+measures :math:`\|\Phi_g' - \Phi_g\|_2 / \|\Phi_g'\|_2`: the same residual,
+divided by the norm of the swept flux rather than of :math:`b_g`. When the swept
+flux is zero, the residual is 0 if the iterate is also zero and 1 otherwise.
+
+Classic Richardson measures the maximum pointwise relative change of the flux
+moments in its first iteration, each relative to the larger of its own
+magnitude and the scalar flux at the same node, divided by
+:math:`1-\varrho_g`, where
+:math:`\varrho_g` is the rate estimate of its iterations, from the same solve
+or, when that solve is too short to estimate it, from an earlier solve of the
+groupset. With WGDSA or TGDSA, that change includes the correction of the
+accelerator, so it is the residual :math:`r_g` preconditioned by the
+accelerated iteration rather than the change of one sweep. Its own test
+compares the same change with :math:`(1-\varrho_g)\,` ``tol``, so the residual
+is in the measure of that test. A change below the round-off level is not
+scaled. A groupset that has never measured a rate reports the unscaled change,
+and a latest rate estimate of 1 gives an infinite residual. The estimate is the
+larger of the last two ratios, clamped to 1, so a rate of 1 does not prove that
+the iteration does not contract, but with it the change bounds no error, and
+the infinite residual is the conservative result. The rate kept is the latest
+one measured from a change above round-off, since changes at round-off give no
+rate. The reported residual is the larger of this scaled change and the
+unscaled pointwise change of the lagged angular fluxes in the first iteration,
+which its own test also requires to be below ``tol``. A solve that makes no
+iteration (``l_max_its = 0``) measures nothing and reports an infinite
+residual.
+
+When the groupsets use different inner methods, each residual is in the
+measure of its own groupset, and the AGS test requires each to meet ``tol``.
+The groupsets are solved in turn, so the residual of groupset :math:`g` uses
+the new flux of the groupsets solved before it in the same pass. The AGS
+iteration stops after a pass in which the largest residual is below ``tol``,
+or below the round-off level :math:`100\,\epsilon_{\text{machine}}`. When no
+groupset receives a source from one solved after it, one pass is exact, and the
+iteration also stops after a pass in which every groupset solve converged,
+whatever the residuals. The accuracy is then that of the groupset solves.
+
+The within-groupset test and the AGS test then measure the same quantity, so the
+AGS test cannot stall above ``tol`` on the error that the within-groupset solves
+leave. A change test can: the change between passes contains that error, and
+the pointwise change measures it relative to the local flux rather than to the
+whole groupset. The residual test bounds residuals, not the error, and only the
+residuals of the iterates that the groupset solves start from. A later groupset
+update in the same pass changes the residual of an earlier groupset, so the
+coupled residual of the returned iterate can differ from the tested residuals
+by that coupling. The error is :math:`A^{-1}` applied to the residual of the
+coupled system :math:`A`, and when the across-groupset iteration contracts at
+rate :math:`\varrho`, the relative error can exceed the relative residual by a
+factor of order :math:`1/(1-\varrho)`, and by more when several groupsets feed
+the same group.
+
+The AGS iteration estimates :math:`\varrho` from ratios of successive
+residuals in the same way as from successive changes, and logs it as
+``rho_est``. With the residual test the estimate is a diagnostic: the test does
+not use it. With exact groupset solves, a pass is one block Gauss-Seidel
+iteration on the coupled system. Its residual then contracts asymptotically by
+the spectral radius :math:`\varrho` of that iteration per pass, as the change
+does, so the ratio of successive residuals estimates :math:`\varrho`. Inexact
+groupset solves leave residuals of about ``l_abs_tol``, which perturb the ratio
+by an amount of order ``l_abs_tol`` divided by the residual of the pass. When
+the residual of a groupset falls below its own tolerance, a PETSc solve stops
+after one sweep. A classic Richardson solve does when its first change passes
+its test at the rate kept from earlier solves. Its recorded residual uses the
+latest rate, so a recorded residual below the tolerance does not by itself
+mean one sweep. A pass then advances such a groupset by one source iteration,
+and the ratio rises toward the rate of source iteration. For
+classic Richardson the residual is scaled by :math:`1/(1-\varrho_g)` with the
+latest :math:`\varrho_g`, so the ratio also follows changes of
+:math:`\varrho_g` between passes.
+
+The pointwise AGS check uses the change test above. The optional ``l2`` AGS check
 estimates :math:`\varrho` from ratios of the L2 norm of the change of all flux
 moments and stops when that norm is below :math:`(1-\varrho)\,` ``tol``. The
 norm is not divided by :math:`\|\Phi^{(i+1)}\|`, so the test depends on the
@@ -204,7 +298,8 @@ For group :math:`g` the correction solves
 .. math:: -\nabla \cdot D_g \nabla \delta\phi_g + \sigma_{r,g}\, \delta\phi_g
           = \sigma_{s0,g \leftarrow g} \left( \phi_g^{(i+1/2)} - \phi_g^{(i)} \right) \,,
 
-with :math:`D_g = 1/(3\sigma_{tr,g})`, :math:`\sigma_{tr,g} = \sigma_{t,g} -
+with :math:`D_g = 1/(3\sigma_{tr,g})` (limited in voids, see
+:ref:`theory_dsa_void_diffusion`), :math:`\sigma_{tr,g} = \sigma_{t,g} -
 \sigma_{s1,g}`, :math:`\sigma_{s1,g}` the P1 scattering out of group :math:`g`,
 and :math:`\sigma_{r,g} = \max(0,\, \sigma_{t,g} - \sigma_{s0,g \leftarrow g})`.
 The source is the change of the isotropic within-group scattering source. The
@@ -305,8 +400,8 @@ applies the factor 2 there for uniformity with polyhedra and a larger stability
 margin.
 
 On boundaries with a prescribed incoming flux the error has no incoming
-component, so the correction is a vacuum problem. The default
-(``wgdsa_boundary_closure = "marshak"``) imposes it through the natural Marshak
+component, so the correction is a vacuum problem. The option
+``wgdsa_boundary_closure = "marshak"`` imposes it through the natural Marshak
 condition :math:`\tfrac14\delta\Phi + \tfrac12 D\,\partial_n\delta\Phi = 0`. The
 original OpenSn treatment (``"dirichlet"``) imposes :math:`\delta\Phi = 0` with
 the interior-penalty boundary term; under mesh refinement this limits the
@@ -316,7 +411,7 @@ error vanishes across most of the cell and the zero-correction condition is the
 better one: the Marshak condition leaves a boundary mode with a spectral radius
 near 0.47 there.
 
-``"closure_r"`` blends the two face by face. Its boundary term is
+``"closure_r"``, the default, blends the two face by face. Its boundary term is
 
 .. math:: \beta_f(1+\theta_f)\int_f \delta\Phi\, v
           - \frac{1-\theta_f}{2}\int_f D\,\big(v\,\partial_n\delta\Phi
@@ -346,6 +441,70 @@ The floor :math:`\theta_c` keeps the operator positive definite. Let
 :math:`[0, 1]` of :math:`(1-\theta)^2/(1+\theta) = r`; otherwise
 :math:`\theta_c = 0`. The exact coercivity condition has 12 in place of 6; the
 rule uses it with a safety factor 2.
+
+.. _theory_dsa_void_diffusion:
+
+Diffusion Coefficient in Voids
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In a void the transport cross section is zero, and :math:`1/(3\sigma_{tr,g})` is
+infinite. A group of a material is void when
+:math:`|\sigma_{tr,g}| < \sigma_{void}`, where :math:`\sigma_{void}` is the
+problem option ``dsa_void_sigma_tr`` with the default :math:`10^{-12}`. Every
+other group, including the groups of thin gases such as air, uses the
+coefficient of the cross sections, :math:`D_g = 1/(3\sigma_{tr,g})`, which is
+limited to :math:`1/(3 \cdot 10^{-12})`. The limit applies to a group that is
+not void only when :math:`\sigma_{void}` is below its default.
+
+A void bounded by scattering walls carries the error between the walls by
+streaming. Suppose the walls emit an isotropic flux :math:`\phi` that varies
+slowly in space. The angular flux at a point :math:`x` of the void in direction
+:math:`\Omega` is then that of the wall point at the distance
+:math:`\ell(x, -\Omega)` upstream, and the current in the void is
+
+.. math:: J(x) = -\Big[\frac{1}{4\pi} \int_{4\pi} \Omega\,\Omega^T\,
+          \ell(x, -\Omega)\, d\Omega\Big] \nabla\phi \,.
+
+The isotropic part of the bracket is :math:`D(x) = \lambda(x)/3`, with
+:math:`\lambda` the direction average of :math:`\ell`. The diffusion coefficient
+of a void is therefore a length of the size of the void rather than an infinite
+value. The diffusion operators of the acceleration methods WGDSA, TGDSA, SCDSA,
+and CMFD use, in the void groups of a material :math:`m`,
+
+.. math:: D_{m,g} = \max_{r \in m} \frac{V_r}{S_r} \,,
+
+where the maximum is over the connected regions :math:`r` of the cells of the
+material (two cells of the material that share a face are in the same region),
+:math:`V_r` is the volume of a region and :math:`S_r` the area of its faces that
+border a cell of another material or a boundary that is not reflecting.
+:math:`V/S` is a quarter of the mean chord length :math:`4V/S` of a convex
+region. One value per material is used instead of :math:`\lambda(x)/3` because
+the number of iterations depends weakly on :math:`D` above :math:`V/S`. Below
+it the dependence is strong: a :math:`D` of a fraction of a region's
+:math:`V/S` can make the iteration diverge. A material whose cells form several
+separate regions therefore uses the largest :math:`V/S` of its regions in all
+of them, which only slows the convergence in its smaller regions. Separate
+regions of very different sizes converge best as separate materials. Regions
+without such faces are ignored, and a material whose regions all lack them
+keeps :math:`D_g = 1/(3\sigma_{tr,g})`, which is limited to
+:math:`1/(3 \cdot 10^{-12})`. In Cartesian geometry, :math:`V` and :math:`S`
+are the measures of the mesh cells and faces in the mesh dimension. In r-z and
+1D spherical geometry, they are integrals with the radial weight :math:`r` or
+:math:`r^2` of the discretization. In r-z geometry, :math:`V_r = \int_r r\,dA`
+and :math:`S_r = \int_{\partial r} r\,dl`. In 1D spherical geometry,
+:math:`V_r = \int_r r^2\,dr` and :math:`S_r` is the sum of :math:`r^2` over the
+end points of the interval that are walls. These are the volume and area of the
+revolved region divided by :math:`2\pi` or :math:`4\pi`, so :math:`V_r/S_r` is
+the ratio of the revolved region. For a spherical shell between radii
+:math:`r_1` and :math:`r_2` with walls at both radii, it is
+:math:`(r_2^3 - r_1^3)/\big(3(r_1^2 + r_2^2)\big)`. CMFD applies the void test to the
+transport cross section of each coarse cell, homogenized over its materials, as
+described with its coarse cross sections below. The diffusion coefficient
+changes only the convergence of the iteration, not the converged solution. SMM
+does not support void groups. Its low-order source correction divides the
+second-moment closure by the transport cross section, so it is undefined there,
+and SMM rejects such a problem. It also rejects a group with a zero transport
+cross section when :math:`\sigma_{void} = 0`.
 
 .. _theory_wgdsa_energy_coupling:
 
@@ -446,6 +605,14 @@ where :math:`A = \Sigma_t - S_D` and :math:`B = S_O` (Jacobi iteration with
 converged within-group scattering). The same spectrum is used with or without
 within-group DSA.
 
+A group whose diagonal of :math:`A` is zero or negative, such as a purely
+elastic group, has no Jacobi update. If another group transfers into it,
+OpenSn warns and uses a flat two-grid spectrum for that material and groupset.
+If no other group transfers into it and the groupset has a positive two-grid
+mode (:math:`\rho > 0`), OpenSn gives it zero weight in the spectrum, as
+described below. Without such a mode, the flat spectrum described below weights
+it like every other group.
+
 :math:`A^{-1}B` is non-negative, so :math:`\rho` is its spectral radius and
 :math:`\xi \ge 0`. Because a Jacobi iteration matrix can also have the
 eigenvalue :math:`-\rho` (for example, two groups coupled by downscatter and
@@ -455,7 +622,19 @@ shifted eigenvalue :math:`\lambda + s` with :math:`\lambda \ne \rho` is smaller 
 magnitude than :math:`\rho + s`. The eigenvector need not be unique: if the
 groups of the groupset form several mutually uncoupled sets with the same
 spectral radius, :math:`\rho` is a multiple eigenvalue, and the iteration,
-started from a flat vector, returns a non-negative vector in its eigenspace.
+started from a flat vector on the retained groups, returns a non-negative
+vector in its eigenspace.
+For :math:`\rho > 0`, a group that no cycle can reach through nonzero
+transfer has exactly zero weight. To see this, repeatedly remove groups
+that receive no input from the remaining groups. The eigenvalue equation
+gives :math:`\xi_g = 0` for each removed group in turn. OpenSn imposes
+these zeros exactly. Conversely, for groups that cannot feed any cycle,
+the same equation determines each weight from its predecessors. Both
+sets can be omitted when computing the shift and iterating for the
+positive eigenmode. OpenSn then evaluates the downstream rows in
+topological order and normalizes the full vector. This retains weak
+nonzero transfers while keeping large one-way couplings out of the
+shift bound.
 If the scattering between the groups of the groupset has no
 cycle and there is no lagged within-group scattering (for example, downscatter
 only or upscatter only), :math:`A^{-1}B` is nilpotent, :math:`\rho = 0`, and
@@ -636,17 +815,21 @@ The implementation is intentionally tied to the discrete-ordinates
 transport data structures. The coarse mesh is built directly from the
 transport mesh. A CMFD coarse cell :math:`I` is either a single
 transport cell (the ``identity`` coarse-mesh option) or an aggregate of
-fine transport cells. Aggregates preserve material block ids unless mixed-material
-aggregation is explicitly enabled. By default
-(``local_aggregation``), aggregates are built independently on each MPI
-rank and do not cross rank boundaries; the ``global_aggregation`` option
-instead builds connected aggregates, same-block unless mixed-material aggregation
-is enabled, that may span MPI ranks,
-merging undersized rank-local aggregates across ranks as needed. A
-coarse face :math:`f` is formed by merging all fine faces
-between the same pair of coarse cells, or between a coarse cell and the
-same boundary id. The coarse-face area, centroid, normal, neighbor id,
-and neighbor material data are computed from the underlying fine faces.
+fine transport cells. The default ``local_aggregation`` method builds
+face-connected aggregates independently on each MPI rank. The
+``global_aggregation`` method starts with these local aggregates and may
+merge undersized aggregates with neighbors across rank boundaries.
+Both methods allow an aggregate to span material blocks. The coefficient
+calculation retains the material contributions of its fine cells.
+
+For an aggregate or overlay, a coarse face :math:`f` groups fine faces
+that share a neighboring coarse cell or boundary id and have the same
+outward unit normal after rounding each component to the nearest
+multiple of :math:`10^{-10}`. A bent interface between two coarse cells
+can therefore have several coarse faces. The area of each coarse face
+is the sum of its constituent areas. Its centroid is the area-weighted
+mean of the fine-face centroids, and its normal is the normalized sum
+of the fine-face area vectors.
 The default aggregated coarse grid inherits the transport-mesh topology.
 Logical-volume, Cartesian and reactor-lattice overlays instead assign each
 fine cell to a user-defined region by its centroid. A region is split into its
@@ -662,6 +845,8 @@ restricted, how cross sections are collapsed, how coarse face currents
 are made consistent with the latest transport sweep, how the coarse
 k-eigenvalue problem is solved, and how the coarse solution is prolonged
 back to the fine transport unknowns.
+
+.. _theory_cmfd_restriction:
 
 Restriction and energy collapse
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -767,8 +952,23 @@ and then condenses the spatially homogenized diffusion coefficients,
 The order matters: averaging material diffusion coefficients first
 would average :math:`1/\Sigma^{tr}` rather than preserving the transport
 reaction rate. If the homogenized transport cross section is below
-:math:`10^{-12}`, OpenSn applies the same near-void bound as the material
-cross-section object, :math:`D=1/(3\times10^{-12})`.
+:math:`\sigma_{void}` (:ref:`theory_dsa_void_diffusion`), the group is void,
+and OpenSn instead averages the diffusion coefficients :math:`D_{m,g_f}` of
+the acceleration methods,
+
+.. math::
+
+   D_{I,g_f}
+   =
+   \frac{\displaystyle\sum_{m\in I} D_{m,g_f}|\Phi_{I,m,g_f}|}
+   {\displaystyle\sum_{m\in I}|\Phi_{I,m,g_f}|},
+
+which are the coefficients :math:`D_{m,g}` of
+:ref:`theory_dsa_void_diffusion` in the void groups of a material, or
+:math:`1/(3\sigma_{tr,g})`, limited to :math:`1/(3 \cdot 10^{-12})`, for a
+material without walls. Elsewhere a
+homogenized transport cross section below :math:`10^{-12}` is limited to
+:math:`10^{-12}`.
 
 For source coarse group :math:`g_c^{\prime}` and destination coarse
 group :math:`g_c`, the P0 scattering transfer and fission production
@@ -1040,27 +1240,16 @@ multiplying :math:`\Phi_{J,g_c}` is
 :math:`-D^f_{I,J,g_c}-\widehat{D}^{-}_{I,J,g_c}`. Like the net-current closure,
 this form reproduces the latest transport net current, so the CMFD fixed point
 is unchanged. It differs in how the coarse operator responds to a change of the
-coarse flux: the diffusion coupling is retained in both one-sided currents. If
-the resulting coefficients are not finite, the face uses the diffusion coupling without the
-current correction. OpenSn counts these faces and warns once. Small fluxes are treated by
-holding the coarse value, as described next, not by this fallback.
+coarse flux: the diffusion coupling is retained in both one-sided currents.
 
-The closure divides by the restricted coarse fluxes. Where a discontinuous transport solution
-dips below zero, typically deep in a reflector, a restricted flux :math:`\Phi_{I,g_c}` can be
-negative, and the corrections would then give the coarse operator entries of the wrong sign. A
-coarse value whose restricted flux is at most :math:`10^{-14}` times the largest magnitude of the
-restricted fluxes of its coarse group, which includes every value that is not positive, is held
-in the coarse solve: its row is replaced by
-:math:`\Phi_{I,g_c} = s\,\Phi^{\text{HO}}_{I,g_c}`, where
-:math:`s = P(\Phi)/P(\Phi^{\text{HO}})` is the production of the coarse iterate relative to the
-transport iterate, so the coarse problem stays homogeneous in its iterate. A free neighbor
-:math:`J` models its outgoing partial current into :math:`I` by the ratio
-:math:`(P_{J\rightarrow I,g_c}/\Phi^{\text{HO}}_{J,g_c})\,\Phi_{J,g_c}` and receives
-:math:`s\,P_{I\rightarrow J,g_c}` as a source. At the transport solution, :math:`s = 1` and both
-reproduce the transport partial currents, so the fixed point is unchanged. Each coarse solve
-decides which values are held from the current transport iterate, and both sides of a face apply
-the same test, so a value whose flux has become positive again is free on both sides. The
-Wielandt shift skips held rows.
+The closure divides by the restricted coarse scalar fluxes :math:`\Phi_{I,g_c}` and
+:math:`\Phi_{J,g_c}`, the volume averages of the transport scalar flux over the coarse cells and
+coarse groups defined in :ref:`theory_cmfd_restriction`, so it needs them to be nonzero. The
+certificate of the coarse problem described below needs more: every restricted flux must be
+positive. A discontinuous transport discretization can give negative cell fluxes and partial
+currents in optically thick transport cells, and a restricted flux there can be negative. The
+coarse eigensolve corrects an update only when its coarse problem is certified to have a positive
+fundamental mode. Otherwise the update keeps the unaccelerated transport iterate.
 
 The net-current closure, as in standard CMFD, can make the coarse correction oscillate or
 diverge when the coarse cells are optically thick. The partial-current closure remains stable
@@ -1070,6 +1259,20 @@ which reduces the closure to partial-current coarse-mesh rebalance, is not
 equivalent: rebalance can diverge on optically thin coarse cells unless the
 correction is strongly relaxed. The closure affects
 only the CMFD operator; it does not alter the high-order transport equation.
+
+With one transport sweep per update, the convergence rate of CMFD grows with the optical thickness
+of the coarse cells. A Fourier analysis, which linearizes the update about the infinite-medium
+solution and computes the spectral radius of the linearized update on a periodic slab
+:cite:t:`larsen_DSA_1984`, :cite:t:`zhu2016optimally`, gives the rates of OpenSn's linear
+discontinuous discretization. For a fixed-source iteration the rate
+approaches the scattering ratio :math:`c`. In the power iteration the sweep uses the lagged
+scattering and fission sources, whose ratio to the total cross section is one at criticality, so
+the rate approaches one and does not depend on :math:`c`: 0.58, 0.76, 0.85 and 0.93 per update at
+1, 2, 3 and 5.4 mean free paths, nearly independently of the number of transport cells in a
+coarse cell. ``tools/analysis/cmfd_fourier_analysis.py`` computes both cases. OpenSn's measured
+power-iteration rates in infinite media agree to 0.01 from 1 to 16 mean free paths for every
+scattering ratio, and the warning for optically thick coarse cells quotes the power-iteration
+rates.
 
 This current matching is what distinguishes CMFD from simply solving an
 ordinary coarse diffusion problem. The diffusion coefficient supplies a
@@ -1100,27 +1303,27 @@ Two residuals characterize the coarse balance. The assembled-operator residual i
 
    r_A = A(\Phi^{\text{HO}})\Phi^{\text{HO}} - b_A,
    \qquad
-   b_A = \frac{1}{k}F(\Phi^{\text{HO}})\Phi^{\text{old}} + h,
+   b_A = \frac{1}{k}F(\Phi^{\text{HO}})\Phi^{\text{old}},
 
-where :math:`A` is the assembled operator, with the current closure and the identity rows of
-held values, and :math:`h` holds the held values and the partial currents that held values send
-to their free neighbors. The transport-current residual is
+where :math:`A` is the assembled operator with the current closure. The transport-current
+residual is
 
 .. math::
 
-   r_T = L_T\Phi^{\text{HO}} - b_T,
-   \qquad
-   b_T = \frac{1}{k}F(\Phi^{\text{HO}})\Phi^{\text{old}},
+   r_T = L_T\Phi^{\text{HO}} - b_A,
 
-where :math:`L_T` has the same removal and scattering terms as :math:`A` in every row, held or
-not, and replaces the face terms by the directly restricted transport net currents. OpenSn
-reports :math:`\|r_A\|_2/\|b_A\|_2` and :math:`\|r_T\|_2/\|b_T\|_2` with ``verbose=True``.
-Without held values the two right-hand sides are equal and the residuals differ only by the face
-terms. With held values the residuals and their normalizations differ, so the two numbers are
-not directly comparable. They are diagnostics: the power iteration decides convergence with its
-eigenvalue and fission-source tests, which do not depend on the coarse mesh. CMFD only withholds
-convergence after an update whose correction was skipped, because such an update is
-unaccelerated.
+where :math:`L_T` has the same removal and scattering terms as :math:`A` and replaces the face
+terms by the directly restricted transport net currents. OpenSn reports
+:math:`\|r_A\|_2/\|b_A\|_2` and :math:`\|r_T\|_2/\|b_A\|_2` with ``verbose=True``. They differ
+only by the face terms. They are diagnostics: the power iteration decides convergence with its
+eigenvalue and fission-source tests, which do not depend on the coarse mesh.
+
+A corrected update and an update whose correction was skipped are steps of two different
+fixed-point maps, the accelerated and the unaccelerated power iteration. The power iteration's
+tests estimate the error from the changes of its last three updates (two ratios of successive
+changes), which measure one map only if those updates were all corrected or all skipped. CMFD
+allows convergence only then, so an iteration whose every correction is skipped converges as the
+unaccelerated power iteration does.
 
 Matrix form and coarse solve
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1140,10 +1343,54 @@ stored contiguously. The spatial off-diagonal entries couple neighboring
 coarse cells in the same coarse group; the cell-local block couples
 coarse groups through scattering and fission production.
 
-OpenSn solves the coarse k-eigenvalue problem with a power iteration that is unshifted at first
-and Wielandt-shifted after. The coarse operator is fixed during these iterations; it is
-assembled from the latest high-order transport iterate. With a shift :math:`k_s`, each iteration
-solves
+The coarse eigenproblem is solved only when it is certified to have a positive fundamental mode.
+OpenSn checks that the assembled operator :math:`A` is a nonsingular M-matrix. Every restricted
+flux must be positive, so that every closure coefficient is defined and finite, every
+off-diagonal entry nonpositive, and every diagonal entry positive: :math:`A` is then a Z-matrix.
+A Z-matrix is a nonsingular M-matrix exactly when some :math:`x > 0` has :math:`Ax > 0`
+(:cite:t:`berman1994nonnegative`, chapter 6). Strict
+diagonal dominance by rows is the special case :math:`x = 1`. Strict dominance by columns gives
+:math:`x = 1` for :math:`A^T` instead, which suffices because :math:`A` is a nonsingular M-matrix
+exactly when :math:`A^T` is. The forward operator is dominant by columns, because its column sums
+are the coarse absorption plus the boundary leakage, but the adjoint operator, whose energy
+coupling is transposed while its face closures are not, need not be. OpenSn
+computes the witness: for a nonsingular M-matrix, :math:`A^{-1} \ge 0` has no zero row, so
+:math:`y = A^{-1}\mathbf{1} > 0` and :math:`Ay = \mathbf{1} > 0`, and for any other Z-matrix no
+such vector exists. It solves :math:`Ay = \mathbf{1}` with the factorization that the first coarse
+iteration uses, and checks :math:`y > 0` and :math:`Ay > 0` with an explicit product, so that a
+passed test does not depend on the accuracy of the solve. The test is one-sided: a failed test
+shows that :math:`A` is not a nonsingular M-matrix only if the computed :math:`y` has the signs of
+:math:`A^{-1}\mathbf{1}`. A failed test therefore leaves :math:`A` uncertified, which skips the
+correction, but it does not prove that :math:`A` is not an M-matrix. When the positivity test
+fails, OpenSn applies the backward-error test of the coarse solves, described below, to the solve
+of :math:`Ay = \mathbf{1}`. If that solve is not accepted, the correction is skipped as a failed
+coarse linear solve. That reason names the failed solve, not the cause of the failed positivity
+test. The :math:`2 \times 2` matrix with unit diagonal and off-diagonal entries :math:`-2` is
+not an M-matrix, and even its exact witness :math:`(-1, -1)` fails the test, while an inaccurate
+solve of it can also fail the backward-error test. An accepted solve does not settle the signs
+either: a small backward error bounds the error of :math:`y` only through the condition number of
+:math:`A`. For :math:`A = \mathrm{diag}(1, 10^{-12})`, a nonsingular M-matrix, a
+computed :math:`y = (-1, 10^{12})` would have a backward error of about :math:`2 \times 10^{-12}`
+and fail the test. Such a correction is skipped as not certified. A passed positivity test needs
+no such check. A product entry counts as positive only beyond the rounding error bound of a sum of
+:math:`n` terms, :math:`n\,u` times the sum of their magnitudes, with :math:`u` the unit roundoff
+(:cite:t:`higham2002accuracy`, section 3.1). OpenSn also checks that the condensed production
+:math:`F` is nonnegative and finite. Then :math:`A^{-1} \ge 0`, and
+:math:`B = A^{-1}F \ge 0`. By the Perron-Frobenius theorem the spectral radius of :math:`B` is the
+fundamental eigenvalue :math:`k_0`, with a nonnegative eigenvector, and for every positive
+vector :math:`x` the Collatz-Wielandt bounds hold:
+
+.. math::
+
+   \min_i \frac{(Bx)_i}{x_i} \le k_0 \le \max_i \frac{(Bx)_i}{x_i}
+
+(:cite:t:`varga2000matrix`, chapter 2). An update whose coarse
+problem is not certified keeps the unaccelerated transport iterate, with a one-time warning that
+reports which property failed.
+
+OpenSn then solves the coarse k-eigenvalue problem with a Wielandt-shifted power iteration. The
+coarse operator is fixed during these iterations; it is assembled from the latest high-order
+transport iterate. With a shift :math:`k_s`, each iteration solves
 
 .. math::
 
@@ -1162,40 +1409,56 @@ and updates the eigenvalue estimate with the production :math:`P^{(m)}` of each 
 
 which for :math:`k_s = \infty` is the usual update :math:`k^{(m+1)} = k^{(m)} P^{(m+1)}/P^{(m)}`.
 The iteration converges by :math:`(1/k_0 - 1/k_s)/(1/k_1 - 1/k_s)` per iteration instead of by the
-dominance ratio :math:`k_1/k_0`, which is close to one in large problems. It converges to the mode
-whose :math:`1/k` is nearest :math:`1/k_s`, provided the start has a component along that mode. A
-shift above the fundamental eigenvalue :math:`k_0` therefore selects the fundamental mode, and a
-shift below it can select another mode. The estimate from a poor transport iterate, as in early
-updates, can be far below :math:`k_0`. So the iteration starts unshifted
-(:math:`k_s = \infty`), which converges to the fundamental mode from any start with a component
-along it. After at least three iterations, once the extrapolated error of the estimate, its
-relative change divided by :math:`1-\rho`, is below half the margin, OpenSn sets
-:math:`k_s = 1.05\,k`. This test estimates that :math:`k_s` lies above :math:`k_0` but does not
-prove it. It can be wrong only for an iterate with almost no fundamental component. The free
-coarse values start from the restricted transport flux, which is positive wherever a value is
-free, and where the coarse operator is an M-matrix the fundamental mode and its adjoint are
-positive, so such a start has a fundamental component that is not small. OpenSn raises
-:math:`k_s` whenever the estimate comes within half the margin, so the shifted operator stays
-nonsingular. The iteration stops
-when the change of the production-normalized coarse flux, divided by :math:`1-\rho` with :math:`\rho` its
-estimated convergence rate, and the relative change of :math:`k` are both below
-:math:`\min(10^{-6},\,10^{-2}\,\delta)` and :math:`\min(10^{-8},\,10^{-2}\,\delta)`, where
-:math:`\delta` is the relative change that the transport update made to the normalized coarse
-flux. A fixed tolerance would add an error of its size to every correction and stall the outer
-iteration once its own error reached that level. At most 1000 iterations are done. A coarse solve
-that reaches that limit, or whose production or eigenvalue is not a positive finite number, gives
-no correction: that update is skipped, with a one-time warning.
+dominance ratio :math:`k_1/k_0`, which is close to one in large problems, and it converges to the
+mode whose :math:`1/k` is nearest :math:`1/k_s`. For :math:`k_s > k_0` the spectral radius of
+:math:`B/k_s` is below one, so
 
-In adjoint mode this matters early in the iteration. The forward coarse operator is diagonally
-dominant by columns in space and in energy, because removal covers out-scattering. It is an
-M-matrix when its off-diagonal entries are not positive, which holds when the condensed scattering
-coefficients are not negative and the transport partial currents across coarse faces are
-positive. Signed flux weights in the homogenization or negative partial currents in early
-iterates can break that sign pattern in forward mode too, and the held values and the local sign
-guard handle those cases. In adjoint mode the scattering is transposed, and a group's
-adjoint out-scattering is its forward in-scattering, which can exceed its removal. The closure
-of a poor early transport iterate can then give a coarse operator without a positive fundamental
-mode, and its power iteration does not converge.
+.. math::
+
+   \left(A - \frac{1}{k_s}F\right)^{-1} = \left(I - \frac{B}{k_s}\right)^{-1} A^{-1}
+   = \sum_{n=0}^{\infty} \left(\frac{B}{k_s}\right)^n A^{-1} \ge 0 ,
+
+every iterate stays nonnegative, and the iteration converges to the fundamental mode.
+
+The first iteration is unshifted. It applies :math:`B` to the restricted transport flux, which the
+certificate makes positive, and its Collatz-Wielandt upper bound is the shift :math:`k_s` of all
+further iterations. With an exact solve the shift is therefore at least :math:`k_0` without a
+margin chosen by hand. The computed solve is inexact, so the computed bound can fall below
+:math:`k_0` by the error of that solve. The shifted iteration then still converges to the
+eigenvalue nearest the shift, which is :math:`k_0` unless the gap to :math:`k_1` is as small as
+that error, but its iterates need not stay nonnegative. An iterate whose production is not
+positive ends the coarse eigensolve without a correction, and a coarse value that is not
+positive skips the correction, so such a shift never gives a correction with a negative ratio.
+The closer the transport iterate is to the fundamental mode, the closer the bound is to
+:math:`k_0` and the faster the shifted iteration converges. If the two bounds agree to round-off,
+the start is already an eigenvector, and the shift would make the operator singular, so the
+iteration stays unshifted. The upper bound can also equal :math:`k_0` while the lower bound is
+smaller when :math:`B` is reducible: for :math:`A = I`, :math:`F = \mathrm{diag}(2, 1)` and
+:math:`x = (1, 1)` the bounds are 1 and 2, and :math:`k_0 = 2`. The shifted operator is then
+singular, exactly as in this example or to round-off. A shifted operator near singularity does
+not spoil the iterates: inverse iteration with a backward stable solver gives an accurate
+eigenvector direction however close the shift is :cite:t:`peters1979inverse`,
+:cite:t:`ipsen1997computing`. An exactly singular system can have no solution. Its solve then
+fails the backward-error test described below, and the correction is skipped.
+
+The coarse eigensolve is an inner iteration of the power iteration. It stops when the change of
+the production-normalized coarse flux, divided by :math:`1-\rho` with :math:`\rho` its estimated
+convergence rate, and the relative change of :math:`k` are both below :math:`10^{-2}\,\delta`,
+where :math:`\delta` is the relative change that the transport update made to the normalized
+coarse flux. Both iterates are normalized by their coarse fission production with the coarse
+data of the update, so :math:`\delta` is defined only when both productions are positive. If the
+restricted iterate before the transport update has a production that is not positive and
+finite, the coarse eigensolve is not attempted and the correction is skipped. An inner tolerance proportional to the outer change, with the factor :math:`\eta`
+(the forcing term) below one, perturbs each outer update by at most :math:`\eta` times its change
+:cite:t:`dembo1982inexact`. For an
+outer iteration that converges linearly with rate :math:`\rho`, a change is at most
+:math:`(1 + \rho)` times the error, so the perturbed rate is at most
+:math:`\rho + \eta (1 + \rho)`. With :math:`\eta = 10^{-2}` it stays below one while
+:math:`\rho < 0.98`, which covers coarse cells up to about 13 mean free paths. Measured rates
+agree with the Fourier rates of exact coarse solves up to 0.988. A fixed tolerance would instead add an error of its size to every correction and stall the
+outer iteration once its own error reached that level. At most 1000 iterations are done. A coarse
+solve that reaches that limit, or whose production or eigenvalue is not a positive finite number,
+gives no correction: that update is skipped, with a one-time warning.
 
 The shifted iteration changes the amplitude of the coarse solution, so OpenSn rescales it to the
 amplitude the unshifted iteration would reach.
@@ -1203,11 +1466,19 @@ amplitude the unshifted iteration would reach.
 The coarse linear solves use a PETSc direct LU factorization (SuperLU_DIST, MUMPS, or PETSc's
 own LU on one rank) when the estimated memory of the factorization, from the nested-dissection
 fill of the coarse graph, is at most 1 GiB per MPI rank, and FGMRES with an additive Schwarz
-preconditioner and ILU(0) subdomain solves otherwise. Algebraic multigrid is not used, because signed transport
-iterates can make the coarse operator lose the M-matrix property and AMG then reports
-convergence for a wrong solution. A coarse solve is accepted only if its true residual is
-small. If any coarse linear solve fails, the correction from that outer iteration is not
-applied.
+preconditioner and ILU(0) subdomain solves otherwise. A coarse solve is accepted when it is the
+exact solution of a nearby system: its normwise backward error
+:math:`\|r\|_2/(\|A\|_F\,\|x\|_2 + \|b\|_2)`, the smallest relative perturbation of the operator
+and right-hand side that :math:`x` solves exactly :cite:t:`rigal1967compatibility`
+(:cite:t:`higham2002accuracy`, theorem 7.1), must be within the relative tolerance of the linear
+solver. A solve whose true residual norm :math:`\|r\|_2` is within the absolute tolerance of the
+linear solver is also accepted. By default that tolerance is :math:`10^{-200}`, so only the
+backward-error test applies unless a larger one is set. PETSc reports success for
+every direct solve and tests the preconditioned residual of iterative ones, so the test uses the
+true residual. A relative residual :math:`\|r\|/\|b\|` is not used: near the eigenvalue the
+shifted solution grows like :math:`\|b\|` over the distance of the shift from :math:`k_0`, and the
+relative residual of a backward stable solve grows with it, although its direction is accurate.
+If a coarse linear solve fails, the correction from that outer iteration is not applied.
 
 The updated coarse eigenvalue is computed from the ratio of coarse
 fission production rates. Define
@@ -1234,8 +1505,8 @@ The production sum is reduced globally over all MPI ranks.
 Prolongation and admissibility
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-After the coarse solve, OpenSn applies a multiplicative scalar-flux correction to the
-high-order transport iterate. If :math:`\Phi^{\text{HO}}_{I,g_c}` is the restricted scalar flux
+After the coarse solve, OpenSn applies a multiplicative correction to the high-order transport
+iterate. If :math:`\Phi^{\text{HO}}_{I,g_c}` is the restricted scalar flux
 after the transport update and :math:`\Phi^{\text{CMFD}}_{I,g_c}` is the coarse solution, the
 correction is unrelaxed, :math:`\Phi^{\text{corr}}_{I,g_c} = \Phi^{\text{CMFD}}_{I,g_c}`.
 
@@ -1245,37 +1516,60 @@ the accepted candidate is prolonged as a ratio:
 
 .. math::
 
-   \phi^{\text{new}}_{i,n,g_f}
+   \phi^{\text{new}}_{\ell,i,n,g_f}
    =
-   \phi^{\text{HO}}_{i,n,g_f}
+   \phi^{\text{HO}}_{\ell,i,n,g_f}
    \frac{\Phi^{\text{corr}}_{I,g_c}}
         {\Phi^{\text{HO}}_{I,g_c}} .
 
-If :math:`\Phi^{\text{HO}}_{I,g_c}` is too small, the ratio is taken to
-be one. A non-finite or negative ratio would change the sign of the scalar flux in coarse cell
-:math:`I` and coarse group :math:`g_c`, and where :math:`\Phi^{\text{HO}}_{I,g_c}` is itself
-negative a positive ratio of two negative values can be large and would amplify the negative
-fine flux. Such a coarse value instead keeps the transport flux,
-:math:`\Phi^{\text{corr}}_{I,g_c} = (k^{\text{CMFD}}/k^{\text{HO}})\,\Phi^{\text{HO}}_{I,g_c}`,
-scaled to the amplitude of the coarse solution, so its ratio is
-:math:`k^{\text{CMFD}}/k^{\text{HO}}`. All ratios tend to one at convergence, so the fixed point
-is unchanged.
-The whole correction is skipped, keeping the unaccelerated transport update for that outer
-iteration, if it produces non-finite scalar fluxes or a non-finite or non-positive k-eigenvalue.
-The correction is not damped: damping never reduced the number of iterations in OpenSn's tests,
-and it moves every value toward the transport iterate, where the local fallback moves only the
-values that need it.
+The same ratio scales every flux moment :math:`\ell`, the scalar flux and the higher moments
+alike, so the correction scales the angular flux that the moments describe. Scaling the scalar
+flux alone would leave the higher moments of the transport iterate. After a large correction, such
+as one that lowers the thermal flux many times next to a vacuum boundary, they would dominate the
+anisotropic scattering source of the next sweep and make it negative.
 
-The eigenvalue returned to the outer power iteration is consistent with
-the accepted fine-mesh scalar flux. OpenSn computes the old fine-mesh
-fission production before the transport update. For a candidate corrected
-flux, it recomputes the fine-mesh fission production and updates
-:math:`k` by the production ratio. If the CMFD correction is skipped, the
-unaccelerated transport update is retained. After repeated skipped
-corrections, the returned eigenvalue is the raw production-ratio
-transport eigenvalue so that the outer iteration continues to advance
-with the high-order transport state rather than stagnating on a stale
-accelerated value.
+An accepted correction scales the saved angular flux at every node and direction
+and the outgoing partial currents on each fine face by this same cell and group ratio.
+This preserves the zeroth moment and the outgoing angular integral even if the
+iteration stops immediately after the correction.
+
+The sweep also reads lagged angular fluxes: the incoming fluxes of opposing reflecting
+boundaries and the fluxes where a sweep cycle is broken, within or between MPI ranks. They come
+from the previous sweep, so they describe the transport iterate before the correction. Each is
+scaled by the ratio of the cell that reads it, in every direction, so that the corrected iterate
+describes one angular flux. Left unscaled, they would carry the uncorrected flux into the next
+sweep. The scaling does not change the fixed point, where all ratios are one.
+
+The certificate makes every restricted flux positive, and with exact solves the coarse eigensolve
+keeps every coarse iterate nonnegative. A coarse value can still be exactly zero when the coarse operator
+does not connect it to any fission source: for :math:`A = I`, :math:`F = \mathrm{diag}(2, 0)` and
+:math:`x = (1, 1)`, :math:`Bx = (2, 0)`. A ratio that is not positive and finite, from such a
+value or from a coarse solve that was not accurate enough to keep the iterates nonnegative,
+skips the correction. The whole correction is also skipped, keeping the unaccelerated
+transport update for that outer iteration, if it produces a non-finite flux moment, the scalar
+flux or a higher moment, or a non-finite or non-positive k-eigenvalue. The correction is not damped: its fixed point is the
+transport solution, and damping only slows the approach to it.
+
+The eigenvalue returned to the outer power iteration is consistent with the accepted fine-mesh
+scalar flux. Let :math:`k_{\text{old}}` be the eigenvalue of the previous power iteration, and
+:math:`P_{\text{prev}}`, :math:`P_{\text{tr}}` and :math:`P_{\text{corr}}` the fine-mesh fission
+productions of the iterate before the transport update, of the transport update, and of the
+corrected flux. The coarse eigensolve starts from the transport update with the eigenvalue
+:math:`k_{\text{old}}`, and its solution is scaled so that the corrected flux reproduces the coarse
+eigenvalue, so an applied correction returns
+
+.. math::
+
+   k = k_{\text{old}} \frac{P_{\text{corr}}}{P_{\text{tr}}} .
+
+A skipped correction keeps the unaccelerated transport update and returns its power-iteration
+eigenvalue
+
+.. math::
+
+   k = k_{\text{old}} \frac{P_{\text{tr}}}{P_{\text{prev}}}
+
+at once, so that the outer iteration advances with the transport state.
 
 CMFD Iteration Outline
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1298,16 +1592,22 @@ iteration:
 #. The nonlinear CMFD operator is assembled from the condensed material
    data, TPFA diffusion coupling, boundary leakage treatment, and the
    partial-current closure.
-#. A coarse power iteration, unshifted until its eigenvalue estimate is reliable and
-   Wielandt-shifted after, solves the low-order k-eigenvalue problem to a tolerance relative to
-   the transport change. A coarse solve that does not converge to a positive, finite production
-   and eigenvalue within 1000 iterations gives no correction.
-#. The coarse solution is prolonged as a multiplicative ratio to the fine-mesh scalar flux,
-   unless the correction is inadmissible, in which case it is skipped.
+#. The coarse eigenproblem is certified: the restricted fluxes are positive, the operator is an
+   M-matrix, and the production is nonnegative and finite. An update whose coarse problem is not certified
+   keeps the unaccelerated transport iterate.
+#. A coarse power iteration, unshifted for one iteration and then shifted to the
+   Collatz-Wielandt upper bound of that iteration, solves the low-order k-eigenvalue problem to a
+   tolerance relative to the transport change. A coarse solve that does not converge to a
+   positive, finite production and eigenvalue within 1000 iterations gives no correction.
+#. An admissible correction multiplies the fine-mesh flux moments, stored directions, face
+   outflows and lagged angular fluxes by the corresponding ratios.
 #. The corrected fine-mesh scalar flux and corresponding fission-production
-   ratio define the next power-iteration state. The power iteration's eigenvalue and
-   fission-source tests decide convergence; an update with a skipped correction cannot end the
-   iteration.
+   ratio define the next power-iteration state. After three consecutive applied or skipped
+   corrections, power iteration checks the eigenvalue, the optional cell fission sources and,
+   unless ``flux_tol`` is zero, all flux moments. For moments :math:`u_n` normalized by total fission production, the
+   measured change is :math:`\lVert u_n-u_{n-1}\rVert_2 / \lVert u_n\rVert_2` over all
+   ranks, nodes, groups and moments. A final power iteration without acceleration checks
+   the same quantities against the limits in the CMFD user guide.
 
 Thus, the current implementation is not one accelerator per groupset. It
 operates after the AGS transport update for the current outer iteration
@@ -1355,13 +1655,46 @@ Notes:
 #. The inversion of the :math:`L` operator in the uncollided problem can
    be done using ray tracing, thus mitigating ray effects.
 
+#. Ray tracing evaluates the optical depth
+   :math:`\tau_g = \int_0^L \sigma_{t,g}\,ds` of the straight path between a
+   point and the source. OpenSn has two ways of doing so, selected with
+   ``ray_tracer``. The cell walk sums :math:`\sigma_{t,g}` times the chord over
+   the cells along the path. The material-hull tracer uses the fact that the
+   cross sections are constant in a material: it computes the length
+   :math:`\ell_m` of the path in each material from its crossings with the
+   faces between materials and with the domain boundary, and sets
+   :math:`\tau_g = \sum_m \sigma_{t,g,m}\,\ell_m`. The lengths do not depend
+   on the group. Both are the same integral, evaluated at the same quadrature
+   points; see :ref:`material-hull-tracer`.
+
+#. The near-source treatment described next can be applied to every cell
+   (``method="ray_trace"``): all cells are then ray traced and no cell is
+   swept. The ray-traced data of a cell, its projected flux and the leakage
+   through its faces, do not depend on the other cells. By default the cells
+   are then corrected for conservation from the source outward; the correction
+   of a cell needs only the corrected leakage of the cells upwind of it, a few
+   numbers per face and group. With ``conservation_correction=False`` the
+   projected flux of every cell is kept as it is, no leakage is exchanged and
+   no cell order is needed. Only this mode runs on several MPI ranks, and only
+   with the material-hull tracer (``ray_tracer="material_hull"``); with the
+   cell walk it requires one rank too. Each rank then traces its own cells
+   without communication. The correction, when it is enabled, is split by
+   energy group: each of the first :math:`\min(\text{groups}, \text{ranks})`
+   ranks corrects the cells of all ranks in its own range of groups, in an
+   order that depends only on the mesh, so the result does not depend on the
+   partitioning.
+
 #. Near a localized source the uncollided flux varies too steeply for the
    far-field treatment, and the cells that contain the source need a
    treatment of their own. The flux of a point source is singular at the
    source, and a small volumetric source has no singularity but a similarly
-   steep near field. OpenSn's uncollided generator accepts point sources
-   only. A volumetric source can be supplied as weighted point sources at
-   its volume-quadrature points (see the note on finite-volume sources below).
+   steep near field. OpenSn's uncollided generator takes point sources, and,
+   when every cell is ray traced with the material-hull tracer, steady
+   volumetric sources given by blocks, whose emission is integrated along
+   rays (see :ref:`material-hull-tracer`) and is not corrected for
+   conservation. In the other modes a volumetric source can be supplied as
+   weighted point sources at its volume-quadrature points (see the note on
+   finite-volume sources below).
    Within the near-source region, OpenSn ray-traces both a volumetric
    least-squares projection of the scalar flux onto the local PWLD basis
    (from which cell removal is computed) and the outgoing face currents,
@@ -1429,12 +1762,18 @@ Notes:
    The point source enters the balance of the source cell as
    :math:`S\,\Omega_c/(4\pi)`, where :math:`\Omega_c` is the solid angle the
    cell subtends at the source, computed exactly from the cell's faces. It
-   equals :math:`S` for a source inside the cell. A source must belong to
-   exactly one cell, so a source on a vacuum boundary lies inside a boundary
-   face of its cell, or on a boundary edge or vertex that no other cell
-   shares. The remaining fraction then leaves the domain directly and is
-   counted as outflow. Sources on a reflecting boundary are rejected, because
-   such a source coincides with its own image.
+   equals :math:`S` for a source inside the cell, which must then be the only
+   cell that contains it. A source on a vacuum boundary may belong to several
+   cells, for example at a corner of the domain where several cells meet. Each
+   of them receives :math:`S\,\Omega_c/(4\pi)`, and the faces between them,
+   whose planes contain the source, carry no current. The remaining fraction
+   leaves the domain directly and is counted as outflow. A source may also
+   lie on :math:`k` reflecting planes. Its image across such a plane coincides
+   with it, so none is made: the source has the strength :math:`S` of the whole
+   source, of which :math:`2^{-k} S` is emitted into the domain and is its
+   production rate. The fraction :math:`2^{-k} - \sum_c \Omega_c/(4\pi)`
+   leaves through vacuum boundaries that contain the source, and is zero at the
+   corner of three reflecting planes.
 
    When the source is close to an edge or vertex of its cell, it is also close
    to the cells that share that edge or vertex. Their quadrature leakages are
@@ -1483,17 +1822,21 @@ Notes:
    and the spatial mesh should be selected together so the point sources do
    not lie close to cell boundaries. Convergence must be checked with respect
    to both discretizations. The uncollided problem uses explicit point sources
-   and must run with exactly one MPI rank. On that rank, physical sources are
-   processed sequentially. ``OPENSN_NUM_THREADS`` parallelizes the bulk sweep
-   over energy groups, and the ray tracing of the near-source region and
-   reflected-image projection over cells. The conservation correction of the
-   near-source cells, which depends on the corrected leakages of their upstream
-   cells, and moment accumulation remain single-threaded. The resulting
+   and must run with exactly one MPI rank, except when every cell is ray traced
+   with the material-hull tracer (``method="ray_trace"`` and
+   ``ray_tracer="material_hull"``), as described above. On that rank, physical sources are processed
+   sequentially. ``OPENSN_NUM_THREADS`` parallelizes the bulk sweep over energy
+   groups, and the ray tracing of the near-source region and reflected-image
+   projection over cells. The conservation correction of the near-source cells,
+   which depends on the corrected leakages of their upstream cells and so
+   follows the cells from the source outward, and moment accumulation remain
+   single-threaded. The resulting
    HDF5 file can be used by a subsequent collided calculation on the same mesh
    with one or more MPI ranks.
 
 #. Planar, mutually orthogonal reflecting symmetry boundaries are represented
-   by image sources. To compute attenuation from an image source, OpenSn
+   by image sources; no image is made across a plane that contains the source.
+   To compute attenuation from an image source, OpenSn
    reflects any portion of the ray outside the physical domain back into the
    domain, then performs the standard attenuation calculation along the
    resulting physical path. Each image copies the group-dependent strength of
@@ -1583,8 +1926,16 @@ References
    fichtl2009krylov
    guthrie1999gmres
    hanuvs2019uncollided
+   berman1994nonnegative
+   dembo1982inexact
+   higham2002accuracy
+   ipsen1997computing
    larsen_DSA_1984
    morel1982synthetic_anisotropic
+   peters1979inverse
+   rigal1967compatibility
+   varga2000matrix
+   zhu2016optimally
    morel_smm_2024
    woodsford2026sweep
    openmoc_cmfd

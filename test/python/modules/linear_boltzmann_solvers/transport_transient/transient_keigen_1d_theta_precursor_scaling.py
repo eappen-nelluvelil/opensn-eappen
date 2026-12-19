@@ -17,7 +17,11 @@ close to linearly with eff_dt=theta*dt). For this test's parameters
 (lambda=0.08, beta=0.0065, dt=1e-2), contribution (a) is roughly three orders
 of magnitude larger than (b), so the theta-dependence of the newly-born term
 is swamped and the ratio of deltas is expected to be very close to 1.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
+
+# The ratio measures the theta dependence derived above. The 0.01 allowance accounts for the small
+# dependence of the existing precursor contribution on the time integration weight.
 
 import os
 import sys
@@ -26,16 +30,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        TransientSolver,
-    )
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.mesh import OrthogonalMeshGenerator
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    TransientSolver,
+)
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.xs import MultiGroupXS
+from pyopensn.mesh import OrthogonalMeshGenerator
 
 
 def run_case(theta, use_precursors, xs):
@@ -70,6 +73,7 @@ def run_case(theta, use_precursors, xs):
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     keigen = PowerIterationKEigenSolver(problem=phys)

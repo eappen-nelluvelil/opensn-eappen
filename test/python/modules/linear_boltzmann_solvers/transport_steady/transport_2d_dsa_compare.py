@@ -8,15 +8,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
 
 
 def make_grid():
@@ -93,14 +92,13 @@ def solve(mode):
             VolumetricSource(block_ids=[1], group_strength=air_source),
         ],
         options={
-            # The graphite data downscatter from the first groupset into the second, so one
-            # ordered groupset pass is the complete block solve.
-            "max_ags_iterations": 1,
             "verbose_inner_iterations": False,
         },
     )
 
-    solver = SteadyStateSourceSolver(problem=problem)
+    # The graphite data downscatter from the first groupset into the second, so one ordered
+    # groupset pass is the complete block solve.
+    solver = SteadyStateSourceSolver(problem=problem, max_ags_iterations=1)
     solver.Initialize()
     solver.Execute()
 

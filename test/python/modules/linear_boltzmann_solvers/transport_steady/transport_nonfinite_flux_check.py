@@ -14,6 +14,8 @@ Checks:
   error was raised on every rank, 0 otherwise.
 """
 
+# The expected rejection follows from the input constraints. This check has no host AAH flux gold.
+
 import math
 import os
 import sys
@@ -24,14 +26,13 @@ size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 global_sum = MPI.COMM_WORLD.allreduce
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.math import VectorSpatialFunction
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.math import VectorSpatialFunction
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
 
 
 def get_option(name, default):

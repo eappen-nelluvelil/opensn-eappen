@@ -3,6 +3,10 @@
 
 # Infinite 172-group problem
 
+# The unit source in a 10 cm cube produces 1000 particles/s. Reflection gives equal inflow and
+# outflow (12365.98 each) and absorption of 1000 particles/s, as in the gold. The 1e-06 limit
+# allows for iteration and roundoff errors.
+
 import os
 import sys
 import math
@@ -11,13 +15,12 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
 
 if __name__ == "__main__":
 
@@ -77,6 +80,7 @@ if __name__ == "__main__":
         options={
             "save_angular_flux": True,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     # Initialize and execute solver

@@ -43,14 +43,13 @@ def MPIAllReduce(value, op="sum"):
     return MPI.COMM_WORLD.allreduce(value, op=_mpi_ops[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 # Set to True on the command line (deterministic_sweeps=True) for bitwise reproducible sweeps.
 DETERMINISTIC_SWEEPS = globals().get("deterministic_sweeps", False)
@@ -147,16 +146,14 @@ def solve(with_energy_deposition):
         boundary_conditions=[{"name": "zmin", "type": "reflecting"}],
         options={
             "use_precursors": False,
-            "ags_convergence_check": "l2",
-            "ags_tolerance": 1.0e-12,
-            "max_ags_iterations": 100,
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
             "deterministic_sweeps": DETERMINISTIC_SWEEPS,
         },
     )
     solver = PowerIterationKEigenSolver(problem=problem, k_tol=1.0e-12, max_iters=1000,
-                                        reset_phi0=True)
+                                        reset_phi0=True, ags_convergence_check="l2",
+                                        ags_tolerance=1.0e-12, max_ags_iterations=100)
     solver.Initialize()
     solver.Execute()
     return problem, solver.GetEigenvalue(), solver.GetNumPowerIterations()

@@ -54,7 +54,9 @@ WrapMesh(py::module& mesh)
   mesh_cls.def(
     "GetGlobalNumberOfCells",
     &Mesh::GetGlobalNumberOfCells,
-    "Get global number of cells."
+    R"(
+    Get the global number of cells. All MPI ranks must call this method together.
+    )"
   );
   mesh_cls.def(
     "SetUniformBlockID",
@@ -164,17 +166,12 @@ WrapMesh(py::module& mesh)
           ++local_num_cells_modified;
         }
       }
-      // change ghost cells
+      // Update ghost copies too, but count each cell only on its owning rank.
       std::vector<std::uint64_t> ghost_ids = self.GetGhostGlobalIDs();
       for (std::uint64_t ghost_id : ghost_ids)
       {
         Cell& cell = self.GetGlobalCell(ghost_id);
-        auto new_block_id = func(cell.centroid, cell.block_id);
-        if (cell.block_id != new_block_id)
-        {
-          cell.block_id = new_block_id;
-          ++local_num_cells_modified;
-        }
+        cell.block_id = func(cell.centroid, cell.block_id);
       }
       // print number of modified cells
       int global_num_cells_modified = 0;
@@ -238,7 +235,7 @@ WrapMesh(py::module& mesh)
     as_poly: bool, default=False
         Indicate if the surface mesh is allowed to contain polygonal facets (as opposed to only
         triangular faces).
-    translation: pyopensn.math.Vector3, default=(0.0, 0.0, 0.0)
+    transform: pyopensn.math.Vector3, default=(0.0, 0.0, 0.0)
         Translation to perform on the mesh.
     )",
     py::arg("file_name"),
@@ -249,15 +246,17 @@ WrapMesh(py::module& mesh)
     "ImportFromTriangleFiles",
     &SurfaceMesh::ImportFromTriangleFiles,
     R"(
-    Loads a surface mesh from triangle's file format.
+    Load a planar surface from a pair of Triangle files.
 
     Parameters
     ----------
     file_name: str
-        Surface mesh filename.
+        Filename prefix. For example, ``"plate"`` reads ``plate.1.node`` and
+        ``plate.1.ele``. The reader uses the x and y coordinates and the three
+        corner nodes of each triangle.
     as_poly: bool
-        Indicate if the surface mesh is allowed to contain polygonal facets (as opposed to only
-        triangular faces).
+        Required argument. Both values store the triangles as
+        polygonal faces.
     )",
     py::arg("file_name"),
     py::arg("as_poly")
@@ -266,15 +265,15 @@ WrapMesh(py::module& mesh)
     "ImportFromMshFiles",
     &SurfaceMesh::ImportFromMshFiles,
     R"(
-    Loads a surface mesh from gmsh's file format.
+    Load linear triangles and quadrilaterals from an ASCII Gmsh MSH 2.2 file.
 
     Parameters
     ----------
     file_name: str
-        Surface mesh filename.
+        Path to the mesh file, including its extension, for example ``"skin.msh"``.
     as_poly: bool
-        Indicate if the surface mesh is allowed to contain polygonal facets (as opposed to only
-        triangular faces).
+        Required argument. Both values store the triangles and
+        quadrilaterals as polygonal faces.
     )",
     py::arg("file_name"),
     py::arg("as_poly")
@@ -455,8 +454,14 @@ WrapMeshGenerator(py::module& mesh)
     filename: str
         Path to the file.
     block_id_fieldname: str, default='BlockID'
-        The name of the field storing cell block/block ids. Only really used for .vtu, .pvtu and
-        .e files.
+        The name of the cell array that holds the block IDs of .vtu, .pvtu, ExodusII (.e) and
+        EnSight Gold (.case) files. For ExodusII and EnSight Gold files, ``'BlockID'`` numbers the
+        nonempty blocks or parts of the highest dimension in file order, starting at 0, and skips
+        lower-dimensional ones. For parts [volume A, surface S, volume B], B gets ID 1. Another
+        name selects a per-element variable of the file. The selected array or variable must be a
+        scalar with one value per cell, every value must be a non-negative integer no larger than
+        the largest 32-bit int, and an ExodusII or EnSight Gold variable must be defined on every block or
+        part of the highest dimension.
     boundary_id_fieldname: str, default=''
         The name of the field storing boundary-ids.
     coord_sys: {'cartesian', 'cylindrical', 'spherical'}
@@ -540,6 +545,9 @@ WrapMeshGenerator(py::module& mesh)
     R"(
     Construct a distributed mesh generator.
 
+    Set ``coord_sys`` on the generator in ``inputs`` that creates or imports the mesh.
+    Distribution preserves its coordinate system and boundary names.
+
     Parameters
     ----------
     inputs: List[pyopensn.mesh.MeshGenerator], default=[]
@@ -549,8 +557,6 @@ WrapMeshGenerator(py::module& mesh)
         PETScGraphPartitioner with a "parmetis" setting.
     replicated_mesh: bool, default=False
         Flag, when set, makes the mesh appear in full fidelity on each process.
-    coord_sys: {'cartesian', 'cylindrical', 'spherical'}
-        The coordinate system of the mesh.
     )"
   );
   // clang-format on

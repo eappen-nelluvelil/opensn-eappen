@@ -25,7 +25,15 @@ UncollidedSolver::GetInputParameters()
   params.AddOptionalParameter(
     "progress_interval",
     5,
-    "Percentage interval for source-point progress reports. Set to zero to disable reporting.");
+    "Progress interval in percent for physical source points and rank zero's local projection "
+    "work. Set to zero to disable progress reports.");
+  params.AddOptionalParameter(
+    "diagnostics_file",
+    "",
+    "Name of an HDF5 file that receives, for each point source, the scale factor and the balance "
+    "residual of every ray-traced cell after the conservation correction, and the balance "
+    "residual of every swept cell, which has no scale factor; with conservation_correction = "
+    "false it holds no data for the sources. Not written when empty.");
   params.ConstrainParameterRange("progress_interval", AllowableRangeLowLimit::New(0));
   params.ConstrainParameterRange("progress_interval", AllowableRangeHighLimit::New(100));
 
@@ -35,13 +43,14 @@ UncollidedSolver::GetInputParameters()
 std::shared_ptr<UncollidedSolver>
 UncollidedSolver::Create(const ParameterBlock& params)
 {
-  return CreateObject<UncollidedSolver>("lbs::UncollidedSolver", params);
+  return CreateObject<UncollidedSolver>("UncollidedSolver", params);
 }
 
 UncollidedSolver::UncollidedSolver(const InputParameters& params)
   : Solver(params),
     problem_(params.GetSharedPtrParam<Problem, UncollidedProblem>("problem")),
     file_name_(params.GetParamValue<std::string>("file_name")),
+    diagnostics_file_name_(params.GetParamValue<std::string>("diagnostics_file")),
     progress_interval_(params.GetParamValue<unsigned int>("progress_interval"))
 {
 }
@@ -49,8 +58,7 @@ UncollidedSolver::UncollidedSolver(const InputParameters& params)
 void
 UncollidedSolver::ValidateState() const
 {
-  OpenSnLogicalErrorIf(not problem_->IsBuilt(),
-                       GetName() + ": the problem was not created through its Create().");
+  OpenSnLogicalErrorIf(not problem_->IsBuilt(), GetName() + ": The problem has not been built.");
   problem_->ValidateConfiguration();
 }
 
@@ -75,7 +83,7 @@ UncollidedSolver::ExecuteSolver()
   // Initialize() is used rather than a stale copy.
   problem_->BuildSourcePoints();
   problem_->AddReflectedSourcePoints();
-  problem_->Execute(file_name_, progress_interval_);
+  problem_->Execute(file_name_, progress_interval_, diagnostics_file_name_);
   log.Log() << "Finished solver execution " << GetName();
 }
 

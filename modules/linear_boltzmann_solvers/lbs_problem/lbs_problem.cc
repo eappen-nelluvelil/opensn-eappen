@@ -4,6 +4,7 @@
 #include "modules/linear_boltzmann_solvers/lbs_problem/lbs_problem.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/point_source/point_source.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/groupset/lbs_groupset.h"
+#include "modules/linear_boltzmann_solvers/lbs_problem/compute/lbs_compute.h"
 #include "framework/field_functions/field_function_grid_based.h"
 #include "framework/materials/multi_group_xs/multi_group_xs.h"
 #include "framework/mesh/mesh/mesh.h"
@@ -13,15 +14,18 @@
 #include "framework/runtime.h"
 #include "framework/data_types/allowable_range.h"
 #include "framework/utils/error.h"
+#include "framework/utils/collective_error.h"
 #include "framework/utils/caliper_scopes.h"
 #include "caliper/cali.h"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <fstream>
 #include <cstring>
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <unordered_map>
@@ -107,7 +111,8 @@ LBSProblem::SetTime(double time)
 void
 LBSProblem::SetTimeStep(double dt)
 {
-  OpenSnInvalidArgumentIf(dt <= 0.0, GetName() + ": dt must be greater than zero.");
+  OpenSnInvalidArgumentIf(not std::isfinite(dt) or dt <= 0.0,
+                          GetName() + ": dt must be finite and greater than zero.");
   dt_ = dt;
 }
 
@@ -120,7 +125,7 @@ LBSProblem::GetTimeStep() const
 void
 LBSProblem::SetTheta(double theta)
 {
-  OpenSnInvalidArgumentIf(theta <= 0.0 or theta > 1.0,
+  OpenSnInvalidArgumentIf(not std::isfinite(theta) or theta <= 0.0 or theta > 1.0,
                           GetName() + ": theta must be in (0.0, 1.0].");
   theta_ = theta;
 }
@@ -228,10 +233,26 @@ LBSProblem::GetNumGroupsets() const
   return groupsets_.size();
 }
 
+namespace
+{
+
+template <typename Source>
+void
+CheckSourcePointers(const std::vector<std::shared_ptr<Source>>& sources, const char* parameter)
+{
+  for (size_t i = 0; i < sources.size(); ++i)
+    OpenSnInvalidArgumentIf(not sources[i],
+                            std::string(parameter) + "[" + std::to_string(i) +
+                              "] must be a source object.");
+}
+
+} // namespace
+
 void
 LBSProblem::SetPointSources(const std::vector<std::shared_ptr<PointSource>>& sources,
                             bool clear_existing)
 {
+  CheckSourcePointers(sources, "point_sources");
   auto new_sources = clear_existing ? std::vector<std::shared_ptr<PointSource>>{} : point_sources_;
   for (const auto& source : sources)
   {
@@ -265,6 +286,7 @@ void
 LBSProblem::SetVolumetricSources(const std::vector<std::shared_ptr<VolumetricSource>>& sources,
                                  bool clear_existing)
 {
+  CheckSourcePointers(sources, "volumetric_sources");
   auto new_sources =
     clear_existing ? std::vector<std::shared_ptr<VolumetricSource>>{} : volumetric_sources_;
   for (const auto& source : sources)
@@ -309,6 +331,7 @@ LBSProblem::SetBlockID2XSMap(const BlockID2XSMap& xs_map)
   const size_t old_max_precursors_per_material = max_precursors_per_material_;
   const auto old_precursor_new_state = precursor_new_local_;
   const auto old_precursor_old_state = precursor_old_local_;
+  const bool old_use_precursors = options_.use_precursors;
 
   block_id_to_xs_map_ = xs_map;
   RebuildRuntimeObjects();
@@ -373,6 +396,24 @@ LBSProblem::SetBlockID2XSMap(const BlockID2XSMap& xs_map)
   }
   else
   {
+    // Without a given value, use_precursors follows the materials, so it switches off when the new
+    // cross sections have no fissionable material. The concentrations are then discarded.
+    if (old_use_precursors)
+    {
+      double local_discarded = 0.0;
+      for (const auto value : old_precursor_new_state)
+        local_discarded += std::fabs(value);
+      for (const auto value : old_precursor_old_state)
+        local_discarded += std::fabs(value);
+      double global_discarded = 0.0;
+      mpi_comm.all_reduce(local_discarded, global_discarded, mpi::op::sum<double>());
+      if (global_discarded > 0.0)
+        log.Log0Warning() << GetName()
+                          << ": The new cross sections have no fissionable material, so precursors "
+                             "are no longer used and their concentrations (sum of absolute nodal "
+                             "values over the new and old time levels "
+                          << global_discarded << ") were discarded";
+    }
     precursor_new_local_.clear();
     precursor_old_local_.clear();
   }
@@ -489,7 +530,7 @@ LBSProblem::CheckExtSrcMomentsSize(std::size_t size) const
     OpenSnLogicalErrorIf(
       size != phi_old_local_.Size(),
       "SetExtSrcMomentsFrom size mismatch. Provided size=" + std::to_string(size) +
-        ", expected local DOFs=" + std::to_string(phi_old_local_.Size()) + ".");
+        ", expected storage size=" + std::to_string(phi_old_local_.Size()) + ".");
   assert((ext_src_moments_local_.empty() or size == ext_src_moments_local_.size()) &&
          "SetExtSrcMomentsFrom size mismatch.");
 }
@@ -509,15 +550,27 @@ LBSProblem::SetExtSrcMomentsFrom(std::vector<double>&& ext_src_moments)
 }
 
 void
-LBSProblem::RequireSourceMoments() const
+LBSProblem::RequireSourceMoments(const std::optional<std::string>& local_error) const
 {
+  // Without source moments, no rank-local work sets them up, so an error cannot come from another
+  // rank.
   if (not options_.use_src_moments)
+  {
+    if (local_error)
+      throw std::runtime_error(*local_error);
     return;
-  // A rank without cells has no moments either; reduce so that every rank reports the error.
-  const int local_missing = ext_src_moments_local_.size() != phi_old_local_.Size() ? 1 : 0;
-  int missing = 0;
-  mpi_comm.all_reduce(local_missing, missing, mpi::op::max<int>());
-  if (missing != 0)
+  }
+  // A rank without cells has no moments either; reduce so that every rank reports the error. The
+  // same reduction reports a rank-local error.
+  const bool provided = ext_src_moments_local_.size() == phi_old_local_.Size() or
+                        (ext_src_moments_local_.empty() and SuppliesSourceMoments());
+  constexpr int local_failure = 2;
+  const int local_state = local_error ? local_failure : (provided ? 0 : 1);
+  int state = 0;
+  mpi_comm.all_reduce(local_state, state, mpi::op::max<int>());
+  if (state == local_failure)
+    ThrowLocalErrorOnEveryRank(local_error);
+  if (state != 0)
     throw std::invalid_argument(
       GetName() + ": `use_source_moments=True` requires source moments, but none have been "
                   "provided. Load them (e.g. with ReadSourceMoments or "
@@ -603,12 +656,13 @@ LBSProblem::GetOptionsBlock()
                               4194304,
                               "The maximum size in bytes of one sweep MPI message. Larger "
                               "angular-flux transfers are split into messages of at most this "
-                              "size.");
+                              "size. Applies to CPU and GPU AAH sweeps and CPU CBC sweeps.");
   params.AddOptionalParameter(
     "max_mpi_outstanding_sends",
     0,
     "The maximum number of sweep MPI sends that each rank may have posted and not completed in "
-    "CPU AAH sweeps. Further messages wait until earlier ones complete. With CSDA, a psi message "
+    "CPU AAH and CBC sweeps. Further messages wait until earlier ones complete. With CSDA, a psi "
+    "message "
     "and its psiE partner are posted together when no other send is outstanding, so a limit of 1 "
     "allows 2 posted sends. Set it below the network "
     "transmit queue size, such as FI_CXI_DEFAULT_TX_SIZE on Slingshot, when MPI runs out of "
@@ -640,7 +694,8 @@ LBSProblem::GetOptionsBlock()
     "use_precursors",
     true,
     "Flag for delayed neutrons. When false, every solve uses prompt neutrons only, even if the "
-    "cross sections have delayed-neutron data.");
+    "cross sections have delayed-neutron data. When not given, it is true exactly when the "
+    "active cross sections have a fissionable material.");
   params.AddOptionalParameter(
     "delayed_neutrons", true, "Alias of use_precursors. Give at most one of the two names.");
   params.AddOptionalParameter("use_source_moments",
@@ -664,27 +719,6 @@ LBSProblem::GetOptionsBlock()
     "Flag to control verbosity of inner iterations, including WGS and AGS iterations.");
   params.AddOptionalParameter(
     "verbose_outer_iterations", true, "Flag to control verbosity of outer iterations.");
-  params.AddOptionalParameter(
-    "max_ags_iterations",
-    100,
-    "Maximum number of across-groupset iterations per transport solve. A value set here is used "
-    "by every solver. If it is not set, each solver uses its own default: 100 for the "
-    "steady-state and transient solvers, and 1 in each power iteration of the power iteration "
-    "k-eigenvalue solver.");
-  params.AddOptionalParameter("ags_tolerance", 1.0e-6, "Across-groupset iterations tolerance.");
-  params.AddOptionalParameter("ags_convergence_check",
-                              "pointwise",
-                              "Type of convergence check for AGS iterations: `\"pointwise\"`, the "
-                              "largest change of any flux moment relative to the local flux, or "
-                              "`\"l2\"`, the absolute L2 norm of the change of all flux moments.");
-  params.AddOptionalParameter(
-    "ags_groupset_order",
-    "ascending",
-    "Order in which the across-groupset iteration solves the groupsets: `\"ascending\"`, groupset "
-    "0 first, from high to low energy, `\"descending\"`, the last groupset first, from low to high "
-    "energy, or `\"auto\"`, ascending in forward mode and descending in adjoint mode. One pass is "
-    "exact when no groupset receives a source from one solved after it. Scattering that only "
-    "lowers the energy gives that in ascending order forward and in descending order adjoint.");
   params.AddOptionalParameter("power_default_kappa",
                               3.20435e-11,
                               "Default `kappa` value (Energy released per fission) to use for "
@@ -692,25 +726,29 @@ LBSProblem::GetOptionsBlock()
                               "Default: 3.20435e-11 Joule (corresponding to 200 MeV per fission).");
   params.AddOptionalParameter(
     "csda_enabled", false, "Enable CSDA charged-particle transport with energy-slope solve.");
-  params.AddOptionalParameter("field_function_prefix_option",
-                              "prefix",
-                              "Prefix option on field function names. Default: `\"prefix\"`. Can "
-                              "be `\"prefix\"` or `\"solver_name\"`. By default this option uses "
-                              "the value of the `field_function_prefix` parameter. If this "
-                              "parameter is not set, flux field functions will be exported as "
-                              "`phi_gXXX_mYYY` where `XXX` is the zero padded 3 digit group number "
-                              "and `YYY` is the zero padded 3 digit moment.");
-  params.AddOptionalParameter("field_function_prefix",
-                              "",
-                              "Prefix to use on all field functions. Default: `\"\"`. By default "
-                              "this option is empty. Ff specified, flux moments will be exported "
-                              "as `prefix_phi_gXXX_mYYY` where `XXX` is the zero padded 3 digit "
-                              "group number and `YYY` is the zero padded 3 digit moment. The "
-                              "underscore after \"prefix\" is added automatically.");
-  params.ConstrainParameterRange("ags_convergence_check",
-                                 AllowableRangeList::New({"l2", "pointwise"}));
-  params.ConstrainParameterRange("ags_groupset_order",
-                                 AllowableRangeList::New({"ascending", "descending", "auto"}));
+  params.AddOptionalParameter(
+    "dsa_void_sigma_tr",
+    MultiGroupXS::TRANSPORT_XS_TOLERANCE,
+    "Transport cross section (1/cm) below which, in magnitude, a group of a material is void for "
+    "the diffusion acceleration methods. In such groups they use the largest V/S of the connected "
+    "regions of the material instead of 1/(3 sigma_tr). Regions with no faces to another material "
+    "or a non-reflecting boundary are skipped, and a material with no other region keeps "
+    "1/(3 sigma_tr). CMFD compares the homogenized transport cross section of each coarse cell "
+    "with the threshold instead. SMM rejects a void group, and a zero transport cross section "
+    "even with 0. With 0, no group is void.");
+  params.AddOptionalParameter(
+    "field_function_prefix_option",
+    "prefix",
+    "Select the field function prefix. The default `prefix` uses `field_function_prefix`. "
+    "`solver_name` uses the problem name and requires an empty `field_function_prefix`. "
+    "Without a prefix, flux fields are named `phi_gXXX_mYY`. The group and moment indices "
+    "are zero-padded to at least three and two digits, respectively.");
+  params.AddOptionalParameter(
+    "field_function_prefix",
+    "",
+    "Prefix for field function names, empty by default. OpenSn adds an underscore after a "
+    "nonempty prefix. For example, the prefix `run` gives `run_phi_g000_m00` for the scalar "
+    "flux of group zero.");
   params.ConstrainParameterRange("field_function_prefix_option",
                                  AllowableRangeList::New({"prefix", "solver_name"}));
   params.AddOptionalParameter(
@@ -726,15 +764,27 @@ LBSProblem::GetOptionsBlock()
     "stream) that may be in flight at once on each rank. More lanes let angle sets that become "
     "ready while other runs are in flight, such as those waiting on other ranks, start without "
     "waiting. Ignored unless fused_aao_sweep is true.");
+  params.AddOptionalParameter(
+    "sweep_setup_threads",
+    0,
+    "Maximum host threads per rank for sweep ordering and FLUDS setup. "
+    "GPU CBC FLUDS setup is serial. Independent work limits the thread count. "
+    "Zero uses the OpenSn thread count (OPENSN_NUM_THREADS, default 1). Larger values are capped "
+    "at that count.");
 
   params.ConstrainParameterRange("max_mpi_message_size", AllowableRangeLowLimit::New(1024));
   params.ConstrainParameterRange("max_mpi_outstanding_sends", AllowableRangeLowLimit::New(0));
   params.ConstrainParameterRange("fused_aao_lanes", AllowableRangeLowLimit::New(1));
+  params.ConstrainParameterRange("sweep_setup_threads", AllowableRangeLowLimit::New(0));
   params.ConstrainParameterRange("write_restart_time_interval", AllowableRangeLowLimit::New(0));
-  params.ConstrainParameterRange("max_ags_iterations", AllowableRangeLowLimit::New(0));
-  params.ConstrainParameterRange("ags_tolerance", AllowableRangeLowLimit::New(1.0e-18));
-  params.ConstrainParameterRange("power_default_kappa", AllowableRangeLowLimit::New(0.0, false));
+  params.ConstrainParameterRange(
+    "power_default_kappa",
+    AllowableRangeLowHighLimit::New(0.0, std::numeric_limits<double>::max(), false));
+  params.ConstrainParameterRange(
+    "dsa_void_sigma_tr", AllowableRangeLowHighLimit::New(0.0, std::numeric_limits<double>::max()));
 
+  // Set last, so that every option names the block in its errors.
+  params.SetErrorOriginScope("LBSProblem options");
   return params;
 }
 
@@ -744,6 +794,7 @@ LBSProblem::GetXSMapEntryBlock()
   InputParameters params;
   params.AddRequiredParameterArray("block_ids", "Mesh block IDs");
   params.AddRequiredParameter<std::shared_ptr<MultiGroupXS>>("xs", "Cross-section object");
+  params.SetErrorOriginScope("LBSProblem xs_map entry");
   return params;
 }
 
@@ -805,22 +856,6 @@ LBSProblem::ParseOptions(const InputParameters& input)
     {"verbose_inner_iterations",
      [this](const ParameterBlock& spec)
      { options_.verbose_inner_iterations = spec.GetValue<bool>(); }},
-    {"max_ags_iterations",
-     [this](const ParameterBlock& spec)
-     { options_.max_ags_iterations = static_cast<unsigned int>(spec.GetValue<int>()); }},
-    {"ags_tolerance",
-     [this](const ParameterBlock& spec) { options_.ags_tolerance = spec.GetValue<double>(); }},
-    {"ags_convergence_check",
-     [this](const ParameterBlock& spec)
-     { options_.ags_pointwise_convergence = (spec.GetValue<std::string>() == "pointwise"); }},
-    {"ags_groupset_order",
-     [this](const ParameterBlock& spec)
-     {
-       const auto order = spec.GetValue<std::string>();
-       options_.ags_groupset_order = order == "descending" ? AGSGroupsetOrder::DESCENDING
-                                     : order == "auto"     ? AGSGroupsetOrder::AUTO
-                                                           : AGSGroupsetOrder::ASCENDING;
-     }},
     {"verbose_outer_iterations",
      [this](const ParameterBlock& spec)
      { options_.verbose_outer_iterations = spec.GetValue<bool>(); }},
@@ -829,6 +864,8 @@ LBSProblem::ParseOptions(const InputParameters& input)
      { options_.power_default_kappa = spec.GetValue<double>(); }},
     {"csda_enabled",
      [this](const ParameterBlock& spec) { options_.csda_enabled = spec.GetValue<bool>(); }},
+    {"dsa_void_sigma_tr",
+     [this](const ParameterBlock& spec) { options_.dsa_void_sigma_tr = spec.GetValue<double>(); }},
     {"field_function_prefix_option",
      [this](const ParameterBlock& spec)
      { options_.field_function_prefix_option = spec.GetValue<std::string>(); }},
@@ -841,6 +878,9 @@ LBSProblem::ParseOptions(const InputParameters& input)
     {"fused_aao_lanes",
      [this](const ParameterBlock& spec)
      { options_.fused_aao_lanes = static_cast<unsigned int>(spec.GetValue<int>()); }},
+    {"sweep_setup_threads",
+     [this](const ParameterBlock& spec)
+     { options_.sweep_setup_threads = static_cast<unsigned int>(spec.GetValue<int>()); }},
   };
 
   for (const auto& spec : specified_params.GetParameters())
@@ -853,13 +893,18 @@ LBSProblem::ParseOptions(const InputParameters& input)
   // Without assigned options the block holds every default, so whether a name was given is taken
   // from the assignment.
   const bool delayed_neutrons_given = params_at_assignment.Has("delayed_neutrons");
-  OpenSnInvalidArgumentIf(params_at_assignment.Has("use_precursors") and delayed_neutrons_given,
+  const bool use_precursors_given = params_at_assignment.Has("use_precursors");
+  OpenSnInvalidArgumentIf(use_precursors_given and delayed_neutrons_given,
                           "options.use_precursors and options.delayed_neutrons are the same "
                           "option. Give only one of them.");
+  // An option that is not given keeps its current value: at construction the default, which
+  // InitializeMaterials replaces with whether the cross sections have a fissionable material.
   if (delayed_neutrons_given)
     options_.use_precursors = delayed_neutrons.value_or(options_.use_precursors);
-  else
+  else if (use_precursors_given)
     options_.use_precursors = use_precursors.value_or(options_.use_precursors);
+  if (delayed_neutrons_given or use_precursors_given)
+    options_.use_precursors_given = true;
 }
 
 std::filesystem::path
@@ -873,10 +918,17 @@ LBSProblem::BuildRestartPath(const std::string& path_stem)
   return path;
 }
 
+std::optional<bool>
+LBSProblem::RestartLayoutMatches(hid_t /*file_id*/, const LBSGroupset& /*gs*/) const
+{
+  return std::nullopt;
+}
+
 bool
 LBSProblem::ReadProblemRestartData(hid_t /*file_id*/,
                                    bool /*allow_transient_initialization_from_steady*/,
-                                   bool /*repartitioned*/)
+                                   bool /*repartitioned*/,
+                                   std::optional<bool> /*layout*/)
 {
   return true;
 }
@@ -1055,13 +1107,104 @@ LBSProblem::CheckConfigurationErrors(std::vector<std::string>& errors) const
                           ") than the simulation (" + std::to_string(num_groups_) +
                           "). Cross-sections must have at least as many groups as the simulation.");
 
+  // The groups of a library beyond num_groups are not transported, so their flux is zero. That is
+  // exact, in forward and adjoint mode, only if no omitted group scatters or produces particles
+  // into a simulated group.
+  for (const auto& [block_id, xs] : xs_map)
+  {
+    if (xs->GetNumGroups() <= num_groups_)
+      continue;
+    const auto coupling = [&]() -> std::optional<std::pair<unsigned int, unsigned int>>
+    {
+      for (const auto& matrix : xs->GetTransferMatrices(false))
+        for (unsigned int g = 0; g < num_groups_; ++g)
+          for (const auto& [_, gp, value] : matrix.Row(g))
+            if (gp >= num_groups_ and value != 0.0)
+              return std::make_pair(gp, g);
+      if (xs->IsFissionable())
+      {
+        const auto& production = xs->GetProductionMatrix(false);
+        for (unsigned int g = 0; g < num_groups_; ++g)
+          for (unsigned int gp = num_groups_; gp < xs->GetNumGroups(); ++gp)
+            if ((g < production.size() and gp < production[g].size() and
+                 production[g][gp] != 0.0) or
+                ComputeDelayedFissionProduction(*xs, g, gp) != 0.0)
+              return std::make_pair(gp, g);
+      }
+      return std::nullopt;
+    }();
+    if (coupling)
+      errors.emplace_back(
+        "Cross-sections for block \"" + std::to_string(block_id) +
+        "\" transfer particles from group " + std::to_string(coupling->first) +
+        ", which the simulation omits, into simulated group " + std::to_string(coupling->second) +
+        ". The simulation transports groups 0 to " + std::to_string(num_groups_ - 1) +
+        ", so no omitted group may scatter or produce particles into these groups.");
+  }
+
+  // Cross sections that provide energy bounds must agree on the boundaries between the simulated
+  // groups. The top of group 0 and the bottom of the last simulated group are range cutoffs, which
+  // libraries set differently for the same group structure (for example 20 MeV or 19.6403 MeV), so
+  // they are not compared. Bounds are optional, so cross sections without them are not compared.
+  // Comparing the smallest and largest bound across materials makes the result independent of
+  // block order. For nonnegative energies, these extremes match if and only if every pair of
+  // materials matches.
+  struct Extent
+  {
+    double min = 0.0, max = 0.0;
+    unsigned int min_block = 0, max_block = 0;
+  };
+  const auto Extend = [](Extent& extent, double value, unsigned int block_id, bool first)
+  {
+    if (first or value < extent.min)
+    {
+      extent.min = value;
+      extent.min_block = block_id;
+    }
+    if (first or value > extent.max)
+    {
+      extent.max = value;
+      extent.max_block = block_id;
+    }
+  };
+  for (unsigned int g = 0; g < num_groups_; ++g)
+  {
+    Extent upper, lower;
+    bool first = true;
+    for (const auto& [block_id, xs] : xs_map)
+    {
+      if (xs->GetNumGroups() < num_groups_ or not xs->HasEnergyGroupBounds())
+        continue;
+      const auto [upper_bound, lower_bound] = xs->GetEnergyGroupBounds(g);
+      if (g > 0)
+        Extend(upper, upper_bound, block_id, first);
+      if (g + 1 < num_groups_)
+        Extend(lower, lower_bound, block_id, first);
+      first = false;
+    }
+    if (first or
+        MultiGroupXS::EnergyGroupBoundsMatch({upper.min, lower.min}, {upper.max, lower.max}))
+      continue;
+    const bool upper_differs =
+      not MultiGroupXS::EnergyGroupBoundsMatch({upper.min, 0.0}, {upper.max, 0.0});
+    const auto& extent = upper_differs ? upper : lower;
+    errors.emplace_back("Cross-sections for blocks \"" + std::to_string(extent.min_block) +
+                        "\" and \"" + std::to_string(extent.max_block) +
+                        "\" have different energy bounds for group " + std::to_string(g) +
+                        ". Cross-sections that provide energy bounds must share the group "
+                        "structure of the simulated groups.");
+    break;
+  }
+
   // With precursors, delayed-neutron data on one fissionable material requires it on all of them.
   const bool has_fissionable_precursors = std::any_of(
     xs_map.begin(),
     xs_map.end(),
     [](const auto& entry)
     { return entry.second->IsFissionable() and not entry.second->GetPrecursors().empty(); });
-  if (options_.use_precursors and has_fissionable_precursors)
+  // Without a given value, use_precursors is true for any map with a fissionable material.
+  const bool precursors_requested = options_.use_precursors or not options_.use_precursors_given;
+  if (precursors_requested and has_fissionable_precursors)
     for (const auto& [block_id, xs] : xs_map)
       if (xs->IsFissionable() and xs->GetPrecursors().empty())
         errors.emplace_back(
@@ -1178,7 +1321,7 @@ LBSProblem::InitializeGroupsets(const InputParameters& params)
   {
     const auto& groupset_params = groupsets_array.GetParam(gs);
     InputParameters gs_input_params = LBSGroupset::GetInputParameters();
-    gs_input_params.SetObjectType("LBSProblem:LBSGroupset");
+    gs_input_params.SetObjectType("LBSProblem groupset");
     gs_input_params.AssignParameters(groupset_params);
     groupsets_.emplace_back(gs_input_params, gs, *this);
   }
@@ -1240,6 +1383,11 @@ LBSProblem::InitializeMaterials()
     std::any_of(block_id_to_xs_map_.begin(),
                 block_id_to_xs_map_.end(),
                 [](const auto& mat_id_xs) { return mat_id_xs.second->IsFissionable(); });
+
+  // Unless the user gave it, precursor treatment follows whether a material can fission. Without
+  // fissionable material it has no effect, so this changes no result.
+  if (not options_.use_precursors_given)
+    options_.use_precursors = has_fissionable_material;
 
   const bool has_any_precursor_data =
     std::any_of(block_id_to_xs_map_.begin(),
@@ -1466,7 +1614,38 @@ LBSProblem::InitializeParrays()
   log.Log() << "Done with parallel arrays" << std::endl;
 }
 
+bool
+LBSProblem::TakeSourceBlockOnDevice(std::size_t block) const
+{
+  const bool on_device = source_block_on_device_.has_value() and * source_block_on_device_ == block;
+  source_block_on_device_.reset();
+  return on_device;
+}
+
 #ifndef __OPENSN_WITH_GPU__
+bool
+LBSProblem::BuildSourceMomentsOnDevice(const LBSGroupset& /*groupset*/,
+                                       const GroupsetBlockedSpan<const double>& /*phi*/,
+                                       SourceFlags /*terms*/,
+                                       const double* /*own_block_device*/,
+                                       std::span<const double> /*initial_block*/,
+                                       const double* /*initial_block_device*/) const
+{
+  return false;
+}
+
+const double*
+LBSProblem::GetSourceBlockDevicePtr(std::size_t /*block*/) const
+{
+  return nullptr;
+}
+
+bool
+LBSProblem::SupportsDeviceSourceMoments(SourceFlags /*terms*/) const
+{
+  return false;
+}
+
 bool
 LBSProblem::HasIntegratedMemory()
 {
@@ -1508,7 +1687,7 @@ LBSProblem::MakeSourceMomentsFromPhi()
 void
 LBSProblem::ReverseMomentDirections(std::span<double> phi) const
 {
-  OpenSnLogicalErrorIf(phi.size() != flux_moment_layout_.GetNumLocalDOFs(),
+  OpenSnLogicalErrorIf(phi.size() != flux_moment_layout_.GetStorageSize(),
                        GetName() + ": ReverseMomentDirections size mismatch.");
   for (const auto& groupset : groupsets_)
   {
@@ -1534,16 +1713,16 @@ LBSProblem::MakeSourceMomentsFromPhi(std::span<const double> phi)
 {
   CALI_CXX_MARK_SCOPE("Source/MomentsFromPhi");
 
-  auto num_local_dofs = flux_moment_layout_.GetNumLocalDOFs();
+  const auto storage_size = flux_moment_layout_.GetStorageSize();
   OpenSnLogicalErrorIf(not active_set_source_function_,
                        GetName() + ": MakeSourceMomentsFromPhi requires a source function, "
                                    "but this problem type has none.");
   OpenSnInvalidArgumentIf(
-    phi.size() != num_local_dofs,
+    phi.size() != storage_size,
     "MakeSourceMomentsFromPhi size mismatch. Provided size=" + std::to_string(phi.size()) +
-      ", expected local DOFs=" + std::to_string(num_local_dofs) + ".");
+      ", expected storage size=" + std::to_string(storage_size) + ".");
 
-  std::vector<double> source_moments(num_local_dofs, 0.0);
+  std::vector<double> source_moments(storage_size, 0.0);
   const GroupsetBlockedSpan<double> q_blocks(source_moments, flux_moment_layout_);
   const GroupsetBlockedSpan<const double> phi_blocks(phi, flux_moment_layout_);
   for (auto& groupset : groupsets_)
@@ -1569,6 +1748,7 @@ LBSProblem::ZeroPhi()
 {
   phi_old_local_.Fill(0.0);
   phi_new_local_.Fill(0.0);
+  ++num_solution_resets_;
 }
 
 void
@@ -1613,18 +1793,24 @@ void
 LBSProblem::ZeroQMoments()
 {
   q_moments_local_.Fill(0.0);
+  // The host blocks are now newer than any device block.
+  source_block_on_device_.reset();
 }
 
 void
 LBSProblem::ScaleQMoments(double factor)
 {
   q_moments_local_.Scale(factor);
+  // The host blocks are now newer than any device block.
+  source_block_on_device_.reset();
 }
 
 void
 LBSProblem::SetQMomentsFrom(std::span<const double> q_moments)
 {
   q_moments_local_.Assign(q_moments);
+  // The host blocks are now newer than any device block.
+  source_block_on_device_.reset();
 }
 
 void

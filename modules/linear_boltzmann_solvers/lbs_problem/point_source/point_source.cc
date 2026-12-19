@@ -11,6 +11,8 @@
 #include "framework/utils/error.h"
 #include "framework/runtime.h"
 #include "framework/math/math_time_stepping.h"
+#include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <stdexcept>
 #include <limits>
@@ -43,7 +45,7 @@ PointSource::GetInputParameters()
 std::shared_ptr<PointSource>
 PointSource::Create(const ParameterBlock& params)
 {
-  return CreateObject<PointSource>("lbs::PointSource", params);
+  return CreateObject<PointSource>("PointSource", params);
 }
 
 PointSource::PointSource(const InputParameters& params)
@@ -53,6 +55,15 @@ PointSource::PointSource(const InputParameters& params)
     start_time_(params.GetParamValue<double>("start_time")),
     end_time_(params.GetParamValue<double>("end_time"))
 {
+  if (not(std::isfinite(location_.x) and std::isfinite(location_.y) and std::isfinite(location_.z)))
+    throw std::invalid_argument("Point source location coordinates must be finite.");
+  for (std::size_t g = 0; g < strength_.size(); ++g)
+    if (not std::isfinite(strength_[g]))
+      throw std::invalid_argument("Point source strength[" + std::to_string(g) +
+                                  "] is not finite.");
+  if (std::isnan(start_time_) or std::isnan(end_time_))
+    throw std::invalid_argument("Point source start_time and end_time cannot be NaN.");
+
   const bool has_strength = not strength_.empty();
   const bool has_strength_func = static_cast<bool>(strength_function_);
   if ((has_strength ? 1 : 0) + (has_strength_func ? 1 : 0) == 0)
@@ -86,7 +97,6 @@ PointSource::Initialize(const LBSProblem& lbs_problem)
   const auto& grid = lbs_problem.GetGrid();
   const auto& discretization = lbs_problem.GetSpatialDiscretization();
   const auto& unit_cell_matrices = lbs_problem.GetUnitCellMatrices();
-  const auto& ghost_unit_cell_matrices = lbs_problem.GetUnitGhostCellMatrices();
 
   // Point sources are allowed to be placed exactly on mesh faces/vertices. In that
   // case every cell incident on the face/vertex must subscribe to the source so
@@ -123,10 +133,14 @@ PointSource::Initialize(const LBSProblem& lbs_problem)
       const auto M_inv = Inverse(fe_values.intV_shapeI_shapeJ);
       const auto node_wgts = Mult(M_inv, shape_vals);
 
-      // Increment the total volume. Use the same unit-integral volume as for ghost cells below;
-      // in curvilinear geometry it differs from the geometric cell volume.
+      // The mesh face test also admits nearby points outside the finite element.
+      // Keep these subscribers for the uncollided problem's interface checks, but a cell
+      // with all shape values zero cannot carry any of the projected source strength.
+      const bool supported =
+        std::any_of(shape_vals.begin(), shape_vals.end(), [](double v) { return v != 0.0; });
       const double cell_volume =
-        std::accumulate(fe_values.intV_shapeI.begin(), fe_values.intV_shapeI.end(), 0.0);
+        supported ? std::accumulate(fe_values.intV_shapeI.begin(), fe_values.intV_shapeI.end(), 0.0)
+                  : 0.0;
       total_volume += cell_volume;
 
       // Add to subscribers
@@ -134,19 +148,11 @@ PointSource::Initialize(const LBSProblem& lbs_problem)
     }
   }
 
-  // If the point source lies on a partition boundary, ghost cells must be
-  // added to the total volume.
-  auto ghost_global_ids = grid->GetGhostGlobalIDs();
-  for (uint64_t global_id : ghost_global_ids)
-  {
-    const auto& nbr_cell = grid->GetGlobalCell(global_id);
-    if (PointIsInCellOrOnBoundary(nbr_cell, location_))
-    {
-      const auto& fe_values = ghost_unit_cell_matrices.at(nbr_cell.global_id);
-      total_volume +=
-        std::accumulate(fe_values.intV_shapeI.begin(), fe_values.intV_shapeI.end(), 0.0);
-    }
-  }
+  // Sum the supported volumes on their owners, including at a shared face or vertex.
+  mpi_comm.all_reduce(total_volume, mpi::op::sum<double>());
+  OpenSnInvalidArgumentIf(total_volume <= 0.0,
+                          "Point source at " + location_.PrintStr() +
+                            " does not lie in any local or ghost cell.");
 
   // Create the actual subscriber list. The strength is the total emission rate; curvilinear
   // unit integrals omit the angular extent, so in RZ the source is a ring emitting strength / 2pi
@@ -172,11 +178,6 @@ PointSource::Initialize(const LBSProblem& lbs_problem)
   size_t num_local_subs = subscribers_.size();
   mpi_comm.all_reduce(num_local_subs, num_global_subscribers_, mpi::op::sum<size_t>());
 
-  // Catch and gracefully exit if the source has no subscribing cells.
-  OpenSnInvalidArgumentIf(num_global_subscribers_ == 0,
-                          "Point source at " + location_.PrintStr() +
-                            " does not lie in any local or ghost cell.");
-
   log.LogAll() << "Point source has " << num_local_subs << " subscribing cells on processor "
                << mpi_comm.rank();
   log.Log() << "Point source has " << num_global_subscribers_ << " global subscribing cells";
@@ -193,6 +194,8 @@ PointSource::GetStrength(const double time, const unsigned int num_groups) const
 {
   if (strength_function_)
   {
+    // Only the ranks that own the source's cells evaluate the callback, so a non-finite value is
+    // left to the scalar-flux check after each groupset solve, which reports it on every rank.
     std::vector<double> values(num_groups, 0.0);
     for (unsigned int g = 0; g < num_groups; ++g)
       values[g] = (*strength_function_)(g, time);

@@ -47,18 +47,17 @@ def MPIAllReduce(value, op="sum"):
     return comm.allreduce(value, op=_mpi_ops[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.source import VolumetricSource
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        SteadyStateSourceSolver,
-        TransientSolver,
-    )
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.source import VolumetricSource
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    SteadyStateSourceSolver,
+    TransientSolver,
+)
 
 NUM_GROUPS = 2
 # (from-group, to-group, value), with upscatter
@@ -153,9 +152,6 @@ def build_problem(xs, use_precursors, groupsets=1, source=None):
         "verbose_inner_iterations": False,
         "verbose_outer_iterations": False,
     }
-    if groupsets > 1:
-        options["ags_tolerance"] = 1.0e-13
-        options["max_ags_iterations"] = 1000
     settings = {}
     if source is not None:
         settings["volumetric_sources"] = [VolumetricSource(block_ids=[0], group_strength=source)]
@@ -221,7 +217,8 @@ if __name__ == "__main__":
                 groupsets,
                 source=q.tolist(),
             )
-            solver = SteadyStateSourceSolver(problem=problem)
+            ags = {"ags_tolerance": 1.0e-13, "max_ags_iterations": 1000} if groupsets > 1 else {}
+            solver = SteadyStateSourceSolver(problem=problem, **ags)
             solver.Initialize()
             solver.Execute()
             phi = group_flux(problem)

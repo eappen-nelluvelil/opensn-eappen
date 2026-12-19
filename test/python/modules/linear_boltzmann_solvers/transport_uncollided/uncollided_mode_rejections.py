@@ -61,20 +61,19 @@ from mpi4py import MPI
 rank = MPI.COMM_WORLD.rank
 size = MPI.COMM_WORLD.size
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator
-    from pyopensn.post import CrossSectionSensitivityPostprocessor
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        SteadyStateSourceSolver,
-        UncollidedProblem,
-        UncollidedSolver,
-    )
-    from pyopensn.source import PointSource, VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator
+from pyopensn.post import CrossSectionSensitivityPostprocessor
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    SteadyStateSourceSolver,
+    UncollidedProblem,
+    UncollidedSolver,
+)
+from pyopensn.source import PointSource, VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 sys.path.append(os.path.dirname(__file__))
 uncollided_utils = importlib.import_module("uncollided_unstructured_utils")
@@ -253,7 +252,7 @@ if __name__ == "__main__":
     generator.SetAdjoint(True)
     generator_cleared = generator.IsAdjoint() and rejected(
         lambda: run_generator(generator, "uncollided_mode_rejections_generator.h5"),
-        "at least one point source is required",
+        "at least one point source or volumetric source is required",
     )
 
     max_diff = float("inf")

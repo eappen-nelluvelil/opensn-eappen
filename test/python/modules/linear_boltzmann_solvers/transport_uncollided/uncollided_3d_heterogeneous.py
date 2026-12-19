@@ -20,21 +20,24 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.fieldfunc import FieldFunctionInterpolationPoint
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import Vector3
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import UncollidedProblem, UncollidedSolver
-    from pyopensn.source import PointSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.fieldfunc import FieldFunctionInterpolationPoint
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import Vector3
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import UncollidedProblem, UncollidedSolver
+from pyopensn.source import PointSource
+from pyopensn.xs import MultiGroupXS
 
 sys.path.append(os.path.dirname(__file__))
 uncollided_utils = importlib.import_module("uncollided_unstructured_utils")
 point_value = uncollided_utils.point_value
 relative_error = uncollided_utils.relative_error
 remove_file = uncollided_utils.remove_file
+
+# Optional argument: the ray tracer of the uncollided problem.
+if "ray_tracer" not in globals():
+    ray_tracer = "cell_walk"
 
 
 def optical_path(source, point, sigma_left, sigma_right):
@@ -74,6 +77,7 @@ def solve(grid, sigma_left, sigma_right, source, point, file_name):
         point_sources=[PointSource(location=list(source), strength=[1.0])],
         near_source=[near_source_region],
         scattering_order=0,
+        ray_tracer=ray_tracer,
     )
     solver = UncollidedSolver(problem=problem, file_name=file_name)
     solver.Initialize()

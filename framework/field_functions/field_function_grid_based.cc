@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "framework/field_functions/field_function_grid_based.h"
+#include "framework/field_functions/interpolation/point_support.h"
 #include "framework/math/spatial_discretization/finite_element/piecewise_linear/piecewise_linear_continuous.h"
 #include "framework/math/spatial_discretization/finite_element/piecewise_linear/piecewise_linear_discontinuous.h"
 #include "framework/math/spatial_discretization/spatial_discretization.h"
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <limits>
 #include <span>
+#include <unordered_set>
 #include <petsc.h>
 #include <vtkUnstructuredGrid.h>
 #include <vtkCellData.h>
@@ -332,7 +334,8 @@ FieldFunctionGridBased::GetPointValue(const Vector3& point) const
       {
         const auto& cell_mapping = discretization_->GetCellMapping(*cell);
         Vector<double> shape_values;
-        cell_mapping.ShapeValues(point, shape_values);
+        if (not EvaluatePointShapeValues(cell_mapping, point, shape_values))
+          continue;
 
         local_num_point_hits += 1;
 
@@ -355,13 +358,12 @@ FieldFunctionGridBased::GetPointValue(const Vector3& point) const
   size_t global_num_point_hits = 0;
   mpi_comm.all_reduce(local_num_point_hits, global_num_point_hits, mpi::op::sum<size_t>());
   OpenSnLogicalErrorIf(global_num_point_hits == 0,
-                       "FieldFunctionGridBased::GetPointValue: No cell identified containing "
-                       "the specified point.");
+                       "Field function point value: no cell contains the point.");
 
   std::vector<double> global_point_value(num_components, 0.0);
   OpenSnLogicalErrorIf(num_components > static_cast<size_t>(std::numeric_limits<int>::max()),
-                       "FieldFunctionGridBased::GetPointValue: Number of components exceeds "
-                       "MPI reduction count limit.");
+                       "Field function point value: the number of components exceeds the MPI "
+                       "reduction count limit.");
   const auto point_value_size = static_cast<int>(num_components);
   mpi_comm.all_reduce(
     local_point_value.data(), point_value_size, global_point_value.data(), mpi::op::sum<double>());
@@ -375,7 +377,7 @@ std::vector<std::vector<std::vector<double>>>
 FieldFunctionGridBased::GetPointValues(const FFList& field_functions,
                                        const std::vector<Vector3>& points)
 {
-  const std::string fname = "FieldFunctionGridBased::GetPointValues";
+  const std::string fname = "Field function point values";
   OpenSnInvalidArgumentIf(field_functions.empty(), fname + ": Field-function list is empty.");
   OpenSnInvalidArgumentIf(not field_functions.front(),
                           fname + ": Field-function list contains null.");
@@ -388,6 +390,19 @@ FieldFunctionGridBased::GetPointValues(const FFList& field_functions,
     OpenSnInvalidArgumentIf(field_function->discretization_->GetGrid() != master_grid,
                             fname + ": Field functions use different meshes.");
   }
+
+  // Compute the shape values only once for fields sharing a discretization.
+  std::vector<const SpatialDiscretization*> spaces;
+  std::vector<size_t> space_ids;
+  for (const auto& field : field_functions)
+  {
+    const auto* space = field->discretization_.get();
+    const auto it = std::find(spaces.begin(), spaces.end(), space);
+    space_ids.push_back(static_cast<size_t>(it - spaces.begin()));
+    if (it == spaces.end())
+      spaces.push_back(space);
+  }
+  std::vector<Vector<double>> shapes(spaces.size());
 
   std::vector<size_t> component_offsets(field_functions.size() + 1, 0);
   for (size_t f = 0; f < field_functions.size(); ++f)
@@ -422,10 +437,17 @@ FieldFunctionGridBased::GetPointValues(const FFList& field_functions,
       if (not master_grid->CheckPointInsideCell(*cell, point))
         continue;
 
+      bool supported = true;
+      for (size_t d = 0; d < spaces.size(); ++d)
+        if (not EvaluatePointShapeValues(spaces[d]->GetCellMapping(*cell), point, shapes[d]))
+        {
+          supported = false;
+          break;
+        }
+      if (not supported)
+        continue;
+
       ++local_num_point_hits[p];
-      const auto& master_mapping = master.discretization_->GetCellMapping(*cell);
-      Vector<double> master_shape_values;
-      master_mapping.ShapeValues(point, master_shape_values);
       for (size_t f = 0; f < field_functions.size(); ++f)
       {
         const auto& field_function = *field_functions[f];
@@ -433,14 +455,7 @@ FieldFunctionGridBased::GetPointValues(const FFList& field_functions,
         const auto& unknown_manager = field_function.GetUnknownManager();
         const auto& cell_mapping = discretization.GetCellMapping(*cell);
         const auto& field_vector = *field_function.ghosted_field_vector_;
-        Vector<double> alternate_shape_values;
-        const Vector<double>* shape_values = &master_shape_values;
-        if (field_function.discretization_ != master.discretization_)
-        {
-          cell_mapping.ShapeValues(point, alternate_shape_values);
-          shape_values = &alternate_shape_values;
-        }
-
+        const auto& shape_values = shapes[space_ids[f]];
         const size_t num_nodes = cell_mapping.GetNumNodes();
         const size_t field_num_components = unknown_manager.GetTotalUnknownStructureSize();
         for (size_t c = 0; c < field_num_components; ++c)
@@ -448,7 +463,7 @@ FieldFunctionGridBased::GetPointValues(const FFList& field_functions,
           {
             const auto dof_map = discretization.MapDOFLocal(*cell, j, unknown_manager, 0, c);
             const size_t value_index = p * num_components + component_offsets[f] + c;
-            local_values[value_index] += field_vector[dof_map] * (*shape_values)(j);
+            local_values[value_index] += field_vector[dof_map] * shape_values(j);
           }
       }
     }
@@ -511,12 +526,16 @@ FieldFunctionGridBased::ExportMultipleToPVTU(
   const std::string& file_base_name,
   const std::vector<std::shared_ptr<const FieldFunctionGridBased>>& ff_list)
 {
-  const std::string fname = "FieldFunctionGridBased::ExportMultipleToPVTU";
+  const std::string fname = "Field function PVTU export";
   log.Log() << "Exporting field functions to PVTU with file base \"" << file_base_name << "\"";
 
   if (ff_list.empty())
     throw std::logic_error(fname + ": Cannot be used with empty field-function"
                                    " list");
+
+  OpenSnInvalidArgumentIf(
+    std::any_of(ff_list.begin(), ff_list.end(), [](const auto& field) { return not field; }),
+    fname + ": Field-function list contains null.");
 
   // Setup master and check slaves
   const auto& master_ff_ptr = ff_list.front();
@@ -535,6 +554,8 @@ FieldFunctionGridBased::ExportMultipleToPVTU(
 
   // Upload cell/point data
   auto* point_data = ugrid->GetPointData();
+  // VTK replaces an existing point array when another array has the same name.
+  std::unordered_set<std::string> array_names;
   for (const auto& ff_ptr : ff_list)
   {
     const auto field_vector = ff_ptr->GetGhostedFieldVector();
@@ -549,6 +570,12 @@ FieldFunctionGridBased::ExportMultipleToPVTU(
       std::string component_name = ff_ptr->GetName() + unknown.name;
       if (num_comps > 1)
         component_name += unknown.component_names[c];
+      if (not array_names.insert(component_name).second)
+      {
+        std::string message = fname;
+        message += ": duplicate point-data array name '" + component_name + "'.";
+        throw std::invalid_argument(message);
+      }
 
       vtkNew<vtkDoubleArray> point_array;
 

@@ -25,6 +25,15 @@ methods needed for the calculation.
    loops, helper functions, conditionals, and post-processing logic in addition
    to the solver setup itself.
 
+Pass a Python expression with ``-p`` or ``--py``. OpenSn evaluates these
+expressions in command-line order before running the input. Quote each
+expression so the shell passes it as one argument, and repeat the option
+to pass several expressions.
+
+.. code-block:: bash
+
+   build/python/opensn -i my_input.py -p 'group_ids=(0, 1)' -p 'label="left,right"'
+
 Running under MPI
 =================
 
@@ -66,8 +75,14 @@ into many messages, and each one adds posting, matching, and polling work. With
 a 32 KiB limit, GPU sweeps on a few nodes ran up to 2.8 times slower. Messages
 below the limit are not affected, so the default rarely needs changing.
 
+The same option limits ordinary messages and delayed chunks in CPU CBC sweeps.
+The minimum is 1024 bytes, including the OpenSn message header where present.
+Communicating AAH ranks must use the same limit. Ordinary host CBC messages
+use the sending rank's limit. Delayed host CBC chunks use the smallest limit
+across all ranks, rounded down to whole doubles.
+
 The ``max_mpi_outstanding_sends`` problem option limits how many sweep messages
-each rank may have posted and not yet completed in a CPU AAH sweep. Messages
+each rank may have posted and not yet completed in a CPU AAH or CBC sweep. Messages
 beyond the limit wait in a queue and are posted as earlier ones complete. With
 CSDA, the angular-flux message and its energy-derivative partner count as two
 sends and are posted together. A pair is posted when no other send is
@@ -77,7 +92,8 @@ that OFI is failing to make progress on posting a send because of rendezvous
 message resource exhaustion, and a run can hang. Set the limit a little below
 ``FI_CXI_DEFAULT_TX_SIZE``, for example 448 for a transmit queue of 512. The
 limit does not change the solution, but a small limit can slow the sweep. The
-option requires ``sweep_type="AAH"`` and ``use_gpus=False``.
+option requires a CPU sweep (``use_gpus=False``) when positive. Ordinary and
+delayed host CBC sends share one limit per rank and groupset.
 
 Running with GPUs
 =================
@@ -107,7 +123,7 @@ Important restrictions:
 
 * OpenSn must be built with GPU support.
 * Curvilinear discrete ordinates problems do not support GPU acceleration.
-* Time-dependent problems do not support GPU acceleration.
+* Time-dependent problems support GPU acceleration only with ``sweep_type="AAH"``.
 * OpenSn uses one GPU per MPI rank.
 
 Practical guidance:

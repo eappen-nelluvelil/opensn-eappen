@@ -16,18 +16,17 @@ from mpi4py import MPI
 rank = MPI.COMM_WORLD.rank
 size = MPI.COMM_WORLD.size
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.fieldfunc import (
-        FieldFunctionInterpolationPoint,
-        FieldFunctionInterpolationVolume,
-    )
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import Vector3
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import UncollidedProblem, UncollidedSolver
-    from pyopensn.source import PointSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.fieldfunc import (
+    FieldFunctionInterpolationPoint,
+    FieldFunctionInterpolationVolume,
+)
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import Vector3
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import UncollidedProblem, UncollidedSolver
+from pyopensn.source import PointSource
+from pyopensn.xs import MultiGroupXS
 
 sys.path.append(os.path.dirname(__file__))
 uncollided_utils = importlib.import_module("uncollided_unstructured_utils")
@@ -35,6 +34,10 @@ remove_file = uncollided_utils.remove_file
 uncollided_escape_3d_box = uncollided_utils.uncollided_escape_3d_box
 point_value = uncollided_utils.point_value
 volume_integral = uncollided_utils.volume_integral
+
+# Optional argument: the ray tracer of the uncollided problem.
+if "ray_tracer" not in globals():
+    ray_tracer = "cell_walk"
 
 
 if __name__ == "__main__":
@@ -68,6 +71,7 @@ if __name__ == "__main__":
         point_sources=[PointSource(location=list(source), strength=[1.0])],
         near_source=[whole_domain],
         scattering_order=0,
+        ray_tracer=ray_tracer,
     )
     solver = UncollidedSolver(problem=problem, file_name=file_name)
     solver.Initialize()

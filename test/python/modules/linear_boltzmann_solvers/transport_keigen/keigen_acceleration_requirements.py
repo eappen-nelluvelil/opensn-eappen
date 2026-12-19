@@ -10,30 +10,34 @@ Each pair below is a configuration that violates a requirement and, where useful
 configuration that satisfies it:
 
 1. SCDSA with two groupsets (rejected).
-2. SMM with P1 scattering and without stored angular fluxes (rejected; both errors are reported).
-3. SMM with a zero-strength isotropic boundary (rejected: the SMM boundary closure covers only
-   vacuum and reflecting boundaries), and
-4. power iteration without acceleration on the same problem (accepted: a zero-strength isotropic
-   boundary is not an external source).
-5. SCDSA with an AAH sweep and l_max_its=1 (rejected: unstable with lagged angular fluxes), and
-6. the same with l_max_its=2 (accepted).
-7. An acceleration object created for a different problem than the solver's (rejected).
-8. NonLinearKEigenSolver with WGDSA on two groupsets (rejected), and
-9. the same groups in one groupset (accepted).
-10. CMFD in 1D spherical geometry (rejected: the coarse balance mixes spherical face areas with
-    slab-length volumes), and
-11. CMFD in RZ geometry (accepted).
-12. SCDSA with sdm="pwlc" in 1D spherical geometry (rejected: the correction diverges), and
-13. SCDSA with sdm="pwld" in 1D spherical geometry (accepted).
-14. A reactor-lattice CMFD mesh with one origin value and one shape value (rejected).
-15. A reactor-lattice CMFD mesh with a negative pitch (rejected).
-16. A Cartesian CMFD mesh with decreasing edges (rejected).
-17. A valid 2-by-2 reactor-lattice CMFD mesh (accepted and creates four coarse cells).
-18. sweeps_per_update with SCDSA acceleration (rejected: it applies only with CMFD).
+2. Power iteration without acceleration on a problem with a zero-strength isotropic boundary
+   (accepted: a zero-strength isotropic boundary is not an external source).
+3. SCDSA with an AAH sweep and l_max_its=1 (rejected: unstable with lagged angular fluxes), and
+4. the same with l_max_its=2 (accepted).
+5. An acceleration object created for a different problem than the solver's (rejected).
+6. NonLinearKEigenSolver with WGDSA on two groupsets (rejected), and
+7. the same groups in one groupset (accepted).
+8. CMFD in 1D spherical geometry (rejected: the coarse balance mixes spherical face areas with
+   slab-length volumes), and
+9. CMFD in RZ geometry (accepted).
+10. SCDSA with sdm="pwlc" in 1D spherical geometry (rejected: the correction diverges), and
+11. SCDSA with sdm="pwld" in 1D spherical geometry (accepted).
+12. A reactor-lattice CMFD mesh with one origin value and one shape value (rejected).
+13. A reactor-lattice CMFD mesh with a negative pitch (rejected).
+14. A Cartesian CMFD mesh with decreasing edges (rejected).
+15. A valid 2-by-2 reactor-lattice CMFD mesh (accepted and creates four coarse cells).
+16. sweeps_per_update with SCDSA acceleration (rejected: it applies only with CMFD).
+
+17-19. For SCDSA with CBC, opposing reflecting boundaries add delayed
+    angular degrees of freedom. Each rank rejects one sweep and accepts two.
+    With vacuum boundaries and no delayed angular degrees of freedom, each rank
+    accepts one sweep.
 
 Checks:
-  KEIGEN_ACCELERATION_REQUIREMENTS_PASSED: number of cases (of 18) that behave as described.
+  KEIGEN_ACCELERATION_REQUIREMENTS_PASSED: count of the 19 cases with the expected result.
 """
+
+# The expected rejection follows from the input constraints. This check has no host AAH flux gold.
 
 import os
 import sys
@@ -50,24 +54,22 @@ def MPIAllReduce(value, op="sum"):
     return MPI.COMM_WORLD.allreduce(value, op=_mpi_ops[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import (
-        GLCProductQuadrature2DRZ,
-        GLCProductQuadrature2DXY,
-        GLProductQuadrature1DSpherical,
-    )
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import (
-        CMFDAcceleration,
-        DiscreteOrdinatesCurvilinearProblem,
-        DiscreteOrdinatesProblem,
-        NonLinearKEigenSolver,
-        PowerIterationKEigenSolver,
-        SCDSAAcceleration,
-        SMMAcceleration,
-    )
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import (
+    GLCProductQuadrature2DRZ,
+    GLCProductQuadrature2DXY,
+    GLProductQuadrature1DSpherical,
+)
+from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
+from pyopensn.solver import (
+    CMFDAcceleration,
+    DiscreteOrdinatesCurvilinearProblem,
+    DiscreteOrdinatesProblem,
+    NonLinearKEigenSolver,
+    PowerIterationKEigenSolver,
+    SCDSAAcceleration,
+)
+from pyopensn.xs import MultiGroupXS
 
 
 def groupset(groups, quadrature, **extra):
@@ -82,13 +84,15 @@ def groupset(groups, quadrature, **extra):
     return block
 
 
-def xy_problem(grid, xs, num_groups, groupsets, boundary_conditions=None, options=None):
+def xy_problem(grid, xs, num_groups, groupsets, boundary_conditions=None, options=None,
+               sweep_type="AAH"):
     return DiscreteOrdinatesProblem(
         mesh=grid,
         num_groups=num_groups,
         groupsets=groupsets,
         xs_map=[{"block_ids": [0], "xs": xs}],
         boundary_conditions=boundary_conditions or [],
+        sweep_type=sweep_type,
         options={"verbose_inner_iterations": False, "verbose_outer_iterations": False,
                  **(options or {})},
     )
@@ -164,7 +168,6 @@ if __name__ == "__main__":
     def sph_quad():
         return GLProductQuadrature1DSpherical(n_polar=8, scattering_order=0)
 
-    save_psi = {"save_angular_flux": True}
     passed = 0
 
     # Case 1
@@ -175,24 +178,11 @@ if __name__ == "__main__":
     )
 
     # Case 2
-    problem = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad(scattering_order=1))])
-    passed += on_all_ranks(
-        outcome(pi(problem, SMMAcceleration(problem=problem)),
-                "invalid configuration", "P0 scattering", "save_angular_flux") == "rejected"
-    )
-
-    # Cases 3 and 4
     isotropic_zero = [{"name": "xmin", "type": "isotropic", "group_strength": [0.0]}]
-    problem = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad())], isotropic_zero,
-                         save_psi)
-    passed += on_all_ranks(
-        outcome(pi(problem, SMMAcceleration(problem=problem)),
-                "only vacuum and reflecting boundaries") == "rejected"
-    )
     problem = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad())], isotropic_zero)
     passed += on_all_ranks(outcome(pi(problem)) == "accepted")
 
-    # Cases 5 and 6
+    # Cases 3 and 4
     problem = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad(), l_max_its=1)])
     passed += on_all_ranks(
         outcome(pi(problem, SCDSAAcceleration(problem=problem)),
@@ -203,14 +193,14 @@ if __name__ == "__main__":
         outcome(pi(problem, SCDSAAcceleration(problem=problem))) == "accepted"
     )
 
-    # Case 7
+    # Case 5
     other = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad())])
     problem = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad())])
     passed += on_all_ranks(
         outcome(pi(problem, SCDSAAcceleration(problem=other)), "different problem") == "rejected"
     )
 
-    # Cases 8 and 9
+    # Cases 6 and 7
     def nlke(problem):
         return NonLinearKEigenSolver(problem=problem, nl_abs_tol=1.0e-8, nl_rel_tol=1.0e-8)
 
@@ -221,7 +211,7 @@ if __name__ == "__main__":
     problem = xy_problem(xy_grid, fissile2, 2, [groupset((0, 1), xy_quad(), apply_wgdsa=True)])
     passed += on_all_ranks(outcome(nlke(problem)) == "accepted")
 
-    # Cases 10 and 11
+    # Cases 8 and 9
     problem = curvilinear_problem(sph_grid, fissile, sph_quad())
     passed += on_all_ranks(
         outcome(pi(problem, CMFDAcceleration(problem=problem)),
@@ -230,7 +220,7 @@ if __name__ == "__main__":
     problem = curvilinear_problem(rz_grid, fissile, rz_quad())
     passed += on_all_ranks(outcome(pi(problem, CMFDAcceleration(problem=problem))) == "accepted")
 
-    # Cases 12 and 13
+    # Cases 10 and 11
     problem = curvilinear_problem(sph_grid, fissile, sph_quad())
     passed += on_all_ranks(
         outcome(pi(problem, SCDSAAcceleration(problem=problem, sdm="pwlc")),
@@ -241,7 +231,7 @@ if __name__ == "__main__":
         outcome(pi(problem, SCDSAAcceleration(problem=problem, sdm="pwld"))) == "accepted"
     )
 
-    # Cases 14--17
+    # Cases 12--15
     def lattice(**overrides):
         spec = {"type": "reactor_lattice", "origin": [0.0, 0.0], "pitch": [5.0, 5.0],
                 "shape": [2, 2]}
@@ -281,7 +271,7 @@ if __name__ == "__main__":
         lattice_outcome == "accepted" and lattice_cmfd.GetNumCoarseCells() == 4
     )
 
-    # Case 18
+    # Case 16
     problem = xy_problem(xy_grid, fissile, 1, [groupset((0, 0), xy_quad())])
     passed += on_all_ranks(
         outcome(
@@ -292,6 +282,26 @@ if __name__ == "__main__":
         )
         == "rejected"
     )
+
+    # Only one rank has delayed angular flux with the opposing reflecting faces.
+    save_psi = {"save_angular_flux": True}
+    cbc_grid = OrthogonalMeshGenerator(
+        node_sets=[[0.0, 0.5, 1.0], [0.0, 0.5, 1.0]],
+        partitioner=KBAGraphPartitioner(nx=size, xcuts=[i / size for i in range(1, size)]),
+    ).Execute()
+    cbc_grid.SetUniformBlockID(0)
+    reflecting = [{"name": name, "type": "reflecting"} for name in ("xmin", "xmax")]
+    for boundaries, sweeps, expected in ((reflecting, 1, "rejected"),
+                                         (reflecting, 2, "accepted"),
+                                         ([], 1, "accepted")):
+        problem = xy_problem(
+            cbc_grid, fissile, 1, [groupset((0, 0), xy_quad(), l_max_its=sweeps)],
+            boundaries, save_psi, sweep_type="CBC",
+        )
+        passed += on_all_ranks(
+            outcome(pi(problem, SCDSAAcceleration(problem=problem)),
+                    "one sweep per iteration") == expected
+        )
 
     MPIAllReduce(0)
     if rank == 0:

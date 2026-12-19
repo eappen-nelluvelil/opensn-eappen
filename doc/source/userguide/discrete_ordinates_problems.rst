@@ -261,9 +261,6 @@ The most important options for everyday use are:
 * ``deterministic_sweeps``
 * ``verbose_inner_iterations``
 * ``verbose_outer_iterations``
-* ``max_ags_iterations``
-* ``ags_tolerance``
-* ``ags_convergence_check``
 * ``verbose_ags_iterations``
 * ``csda_enabled``
 * ``field_function_prefix_option``
@@ -300,6 +297,16 @@ can therefore be read with a different MPI rank count or mesh partition. The
 mesh, discretization, groups, moments, and adjoint mode must still be
 compatible; nodal values are matched by global cell ID and node coordinates.
 
+When a restart is read with the rank count and partition that wrote it, each
+rank reads only its own file, so the files may be on storage that only their
+own node can see. A read with a different rank count or partition reads the
+files of every writer rank on every rank, which needs storage that all ranks
+can see. A restart that cannot be read, that does not match the problem, or
+whose files come from different restarts raises an error on every rank. Files
+written before restarts recorded their run ID and generation cannot be checked
+for a common origin, so keep each such set of files together. After such an
+error the problem holds partly loaded data, so create it again before solving.
+
 .. warning::
 
    Full transient restarts also contain local and delayed angular-flux state
@@ -315,6 +322,7 @@ the reading problem's layout differs on any rank, a steady-state restart logs a
 warning and starts from zero delayed angular flux, which affects only the
 initial iterate, and a full transient restart raises an error. Restart files
 written before the fingerprint was added are checked by size only.
+For CBC, the fingerprint also includes the cut faces and their vertex order.
 
 .. note::
 
@@ -348,7 +356,8 @@ on the host from the stored angular flux, in a fixed order: angle sets in
 aggregation order, then their directions. The option applies to every solver and
 to AAH and CBC sweeps. On CPUs this includes time-dependent, CSDA, and
 curvilinear problems. On GPUs it covers the configurations that GPU sweeps
-support, which exclude those three. It is meant for debugging and for
+support: time-dependent problems with ``sweep_type="AAH"``, and neither CSDA nor
+curvilinear problems. It is meant for debugging and for
 comparisons that need identical iteration histories, not as a production
 setting.
 
@@ -361,14 +370,35 @@ is set. ``WriteAngularFluxes`` writes whatever angular flux is stored, so it
 also writes the angular flux stored by this option.
 Each sweep makes one extra pass over the stored flux on the host. GPU sweeps
 also copy the angular flux from the device to the host after every sweep, so
-deterministic GPU sweeps are roughly 2-5 times slower than default ones.
+deterministic GPU sweeps are roughly 1.5-4.5 times slower than default ones;
+the fused all-at-once scheduler, being the fastest default, shows the largest
+ratio.
 Time-dependent sweeps keep one more angular-flux-sized buffer for the
-time-centered flux, and CSDA sweeps keep the energy-slope angular flux. Without
-the option, these two buffers are not allocated, and the angular flux is stored
-only when ``save_angular_flux`` is set, as time-dependent problems require.
+end-of-step flux of each sweep, because the stored angular flux holds the state
+at the start of the step until the step converges. CSDA sweeps keep the
+energy-slope angular flux. Without the option, these buffers are not allocated,
+and the angular flux is stored only when ``save_angular_flux`` is set, as
+time-dependent problems require.
 
 Results still depend on the MPI rank count and partition, and they differ from
 those of the default mode by round-off.
+
+The option covers the sweeps only. With CMFD acceleration on several MPI ranks,
+a SuperLU_DIST coarse solve can still change the last bits from run to run. See
+:ref:`cmfd-coarse-linear-solver` for a coarse solver that does not.
+
+Sweep setup threads
+-------------------
+
+Set ``sweep_setup_threads`` to limit host threads per rank for sweep ordering
+and FLUDS setup, including rebuilds. GPU CBC FLUDS setup is serial. The
+number of independent setup tasks also limits the thread count.
+
+The default, ``0``, uses the OpenSn thread count set by ``OPENSN_NUM_THREADS``
+(default ``1``). Positive values are capped at that count. To use two setup
+threads, set ``OPENSN_NUM_THREADS=2`` and leave the option at zero.
+The calling thread handles MPI. The option preserves the sweep
+orderings and FLUDS data.
 
 Setting options after construction
 ----------------------------------
@@ -408,8 +438,11 @@ Operationally, the two sweep types are different:
 
 * ``"AAH"`` is the more general aggregated sweeper and should be treated as the
   default production choice.
+  AAH starts an angle set when its ordinary upstream messages and boundary
+  dependencies are ready. The CPU sweeps local cells in dependency order. Both
+  AAH GPU schedulers use dependency levels.
 * ``"CBC"`` is a cell-by-cell sweeper that preserves exact cell-to-cell
-  dependencies.
+  dependencies on ordinary upwind faces.
 
 The practical differences are:
 
@@ -417,12 +450,19 @@ The practical differences are:
 * ``AAH`` can break both local and inter-partition sweep cycles by removing
   feedback-arc-set edges and lagging the corresponding angular-flux
   dependencies.
-* ``CBC`` does not support local sweep cycles.
+* Host CBC starts angle sets in configured order and starts more when all
+  active sets have to wait. Each ready cell runs when its required face values
+  are available. The host queues ordinary outgoing values as cells finish.
+* Host CBC cuts local cell dependencies and selected nonlocal faces in cell
+  cycles with ``allow_cycles=True``. It uses delayed angular flux on cut faces.
+  With an acyclic global cell graph, CBC needs no spatial cuts even if rank
+  dependencies are cyclic.
 
 .. note::
 
-   In the ``AAH`` implementation, the lagged data is tied specifically to
-   cycle-breaking dependencies. It is not a general statement that all angular
+   In the ``AAH`` implementation, spatial lagging is tied specifically to
+   cycle-breaking dependencies. Opposing reflecting boundaries can also lag
+   incoming angular flux. It is not a general statement that all angular
    fluxes are always lagged.
 
 Practical recommendation:
@@ -432,9 +472,7 @@ Practical recommendation:
 * Both ``AAH`` and ``CBC`` support time-dependent (transient) mode.
 * Both ``AAH`` and ``CBC`` are available for CPU curvilinear
   :py:class:`pyopensn.solver.DiscreteOrdinatesCurvilinearProblem` solves.
-* Choose ``CBC`` only when the sweep graph is known to be acyclic or when
-  you have verified it meets the acyclicity requirement for your specific
-  problem.
+* GPU ``CBC`` requires an acyclic cell graph. GPU transient mode requires ``AAH``.
 
 Problem Modes
 =============
@@ -474,8 +512,39 @@ Current restrictions:
 
 * both ``"AAH"`` and ``"CBC"`` sweep types support GPU acceleration,
 * curvilinear problems do not support GPU acceleration,
-* time-dependent problems do not support GPU acceleration,
+* time-dependent problems support GPU acceleration only with ``sweep_type="AAH"``,
 * ``options.fused_aao_sweep=True`` requires ``sweep_type="AAH"``.
+
+With ``sweep_type="AAH"`` and the default all-at-once GPU scheduler
+(``fused_aao_sweep=False``), each rank sweeps its ready angle sets on a pool of
+host threads. Each thread launches one angle set on the GPU at a time and waits
+for it to finish. If ``OPENSN_NUM_THREADS`` is unset, the pool has one thread
+per angle set. If it is set, the pool has at most that many threads. A value
+that is not a positive decimal integer, such as ``0``, ``-1``, or ``8abc``,
+counts as ``1``. A pool smaller than the number of angle sets limits how many
+angle sets run on the GPU at once. The fused scheduler does not use this pool.
+
+With ``use_gpus=True``, the within-group solve can also build its scattering
+and fission sources on the GPU. When PETSc 3.19 or later is built with CUDA,
+the within-group Krylov vectors stay in GPU memory as well, which reduces host
+memory use, particularly with large Krylov restart lengths.
+
+The within-group solve builds its sources on the host instead in these cases:
+
+* time-dependent problems,
+* problems with delayed neutron precursors (``use_precursors``) whose sources
+  include fission.
+
+In these cases, and with ``options.deterministic_sweeps=True``, the transport
+operator copies its input and output vectors through two host buffers of the
+same size as a Krylov vector. With ``options.deterministic_sweeps=True``, the
+sources can still be built on the GPU.
+
+Diffusion synthetic acceleration (WGDSA and TGDSA) runs on the host. It copies
+the vector it preconditions through one host buffer of the same size, which it
+shares with the transport operator. In all of these cases, the Krylov basis
+stays in GPU memory. Without CUDA in PETSc, or with a PETSc version before
+3.19, the Krylov vectors stay in host memory.
 
 Most users should treat this as a deployment choice after the base problem is
 already running correctly on the CPU.
@@ -520,9 +589,10 @@ This treatment is useful for localized sources in optically thin or weakly
 scattering regions where a conventional angular quadrature would otherwise
 produce strong ray effects.
 
-Only the scalar flux receives the uncollided component. The stored angular flux
-is the collided part, so the outputs that would stand for the full angular flux
-are not available with an uncollided flux: ``WriteAngularFluxes``,
+The solver adds the uncollided contribution to every retained flux moment,
+including the scalar flux. The stored angular flux contains only the collided
+component. Operations requiring the full angular flux are unavailable.
+In particular, ``WriteAngularFluxes``,
 ``WriteSurfaceAngularFluxes``, and ``sigma_t`` cross-section sensitivities that
 take the forward or adjoint angular flux from the problem raise ``ValueError``.
 ``GetPsi`` returns the collided part. ``ComputeLeakage`` returns the leakage of
@@ -540,7 +610,10 @@ OpenSn transport calculations. Construct the problem and solver, then call
 ``Initialize`` and ``Execute``:
 
 Uncollided generation is restricted to three-dimensional Cartesian meshes and
-must run with exactly one MPI rank. Rays are traced through the cells with exact
+to steady sources: a point source is given by ``strength``, without a
+``strength_function`` or a start or end time. It runs with exactly one MPI rank,
+except with ``method="ray_trace"`` and ``ray_tracer="material_hull"``, which run
+on any number of ranks (see below). Rays are traced through the cells with exact
 geometric predicates, so a ray cannot be lost between cells of a conforming
 mesh whatever the cell shapes, sizes, or coordinates. A convex cell is traced as
 one piece. Any other cell is traced through the tetrahedra formed by an interior
@@ -555,17 +628,24 @@ through an edge or a vertex, or along a face, is traced with its ends displaced
 by a few units in the last place of the coordinates, which changes the traced
 lengths by that much.
 
-The solver reports source-point progress every 5 percent by default. Each
-update includes the number of completed source points, elapsed time, and
-estimated remaining time. Set ``progress_interval`` on
-:py:class:`pyopensn.solver.UncollidedSolver` to another percentage, or to zero
-to disable progress reporting.
+The solver reports progress every 5 percent by default. Set
+``progress_interval`` on :py:class:`pyopensn.solver.UncollidedSolver` to
+another integer percentage, or to zero to disable progress reporting.
+Each phase counts its own work. The physical point-source phase counts
+source points. Volumetric projection counts local cells. Reflected-image
+projection counts local cell visits, which can include a pass over the
+cells for each physical source with images.
+
+The projection percentages and time estimates describe the work on MPI
+rank zero. Other ranks can still be working when rank zero reaches 100
+percent. A phase reports its last completed item even if the percentage
+interval does not divide 100.
 
 Internal threading used by the uncollided solver is capped by the environment
 variable ``OPENSN_NUM_THREADS``. If the variable is unset or invalid, OpenSn
-uses ``1`` thread. The current uncollided implementation applies this cap to
-the ray tracing of the near-source region, to reflected-image projection, and to
-the bulk-sweep group solve.
+uses ``1`` thread. The uncollided implementation applies this cap to the ray
+tracing of the near-source cells, to reflected-image and volumetric projection,
+and to the bulk-sweep group solve. The result does not depend on the number of threads.
 
 .. code-block:: python
 
@@ -635,12 +715,275 @@ is already represented by the uncollided flux and the generated
 first-collision source. The collided problem rejects any volumetric or point
 source and any incoming-flux boundary; see `Supported problem mode`_.
 
+Ray tracers
+-----------
+
+The near-source region, the cells next to the source and the image sources are
+ray traced: the flux at a quadrature point is the point kernel attenuated by the
+optical depth of the straight path to the source. ``ray_tracer`` selects how
+that optical depth is computed. Both tracers use the same quadrature points,
+the same projection and the same conservation correction.
+
+``ray_tracer="cell_walk"`` (default)
+   The path is followed from cell to cell and the total cross section of each
+   cell is multiplied by the chord through it. The cost of a path grows with
+   the number of cells it crosses.
+
+``ray_tracer="material_hull"``
+   Cross sections are constant in a block, so only the faces across which the
+   block id changes, and the domain boundary, change the optical depth. These
+   faces, the *material hull*, are extracted once and a path is intersected
+   with them only. With the default BVH backend the cost of a path typically
+   grows with the logarithm of the number of hull triangles and with the number
+   of interfaces it crosses, not with the number of cells; the ``"brute_force"``
+   backend tests every hull triangle. Prefer it when the near-source region is
+   large, when there are reflecting boundaries, whose image sources are traced
+   from every cell, or when the mesh is fine compared with the material regions.
+
+   A point source may lie on the domain boundary but not on a face between two
+   block ids, nor within :math:`10^{-6}` of one, where the mesh places it on
+   that face. The output reports the size of the hull and the number of retries
+   of paths traced again from a displaced start point; a path traced again
+   twice counts twice. The count is zero unless a path passes within round-off
+   of a hull edge, or reaches a source on the boundary from outside the mesh,
+   which takes four retries before the path is recognized.
+
+The two tracers agree to round-off. This includes paths that pass exactly
+through an edge or a vertex of the mesh, which occur on regular meshes when the
+source sits at simple coordinates: the cell walk computes the exact interval of
+the path in each cell, and the material-hull tracer resolves such paths with a
+consistent rule. Both tracers move a path in a few cases. The cell walk traces a
+path that runs exactly through an edge or a vertex, or along a face, with its
+ends displaced by a few units in the last place of the coordinates, as described
+above. The material-hull tracer traces a path whose crossings are not consistent
+again from a start point displaced by about :math:`10^{-10}` of its distance to
+the cell centroid. In a non-convex domain, a path from a quadrature point to a
+physical source can leave the mesh through a vacuum boundary, or reach a source
+on the boundary from outside the mesh. Both tracers then give zero uncollided
+flux at that point, and the output warns about the number of such paths, summed
+over the ranks. A path to an image source of a reflecting plane that leaves the
+mesh is an error.
+
+``hull_tracer_backend`` selects the implementation of the material-hull tracer:
+``"bvh"`` (default) or ``"brute_force"``, which tests every hull triangle and is
+meant for verification. See :ref:`material-hull-tracer` for the method.
+
+.. code-block:: python
+
+   uncollided = UncollidedProblem(
+       mesh=mesh,
+       num_groups=1,
+       groupsets=[{"groups_from_to": [0, 0]}],
+       xs_map=xs_map,
+       point_sources=[point_source],
+       near_source=[near_source],
+       scattering_order=1,
+       ray_tracer="material_hull",
+   )
+
+:doc:`../tutorials/workflows/data_reuse/uncollided/uncollided` generates the
+uncollided flux of a cube with both tracers and compares their results and
+their cost.
+
+Ray tracing every cell
+----------------------
+
+By default (``method="sweep"``) only the cells of the near-source regions are
+ray traced, and the uncollided flux in the other cells comes from a sweep of
+the advection-removal equation from the source outward. With
+``method="ray_trace"`` there is no sweep and no near-source region: every cell
+is ray traced and then corrected for conservation, from the source outward,
+exactly as the near-source cells are. ``near_source`` must then be omitted.
+
+.. code-block:: python
+
+   uncollided = UncollidedProblem(
+       mesh=mesh,
+       num_groups=1,
+       groupsets=[{"groups_from_to": [0, 0]}],
+       xs_map=xs_map,
+       point_sources=[point_source],
+       scattering_order=1,
+       method="ray_trace",
+       ray_tracer="material_hull",
+   )
+
+The flux in every cell is then the projection of the exact point kernel, scaled
+so that the cell balance closes, instead of the solution of a discretized
+equation. This removes the numerical diffusion of the sweep, at the cost of
+tracing every volume and face quadrature point of the mesh for every source:
+about 130 points for a tetrahedron and 340 for a hexahedron. Use it with
+``ray_tracer="material_hull"``, whose cost per path does not grow with the
+number of cells the path crosses.
+
+:doc:`../tutorials/workflows/data_reuse/uncollided/uncollided` and
+:doc:`../tutorials/workflows/data_reuse/uncollided/dog_leg_duct` compare this
+method with the default sweep against analytic and exact solutions, and
+:doc:`../tutorials/workflows/data_reuse/uncollided/collided` shows the effect on
+the total flux of a collided solve.
+
+With ``ray_tracer="material_hull"`` this method runs on any number of MPI
+ranks. Each rank traces its own cells and no path is handed from one rank to
+another. The conservation correction, which couples each cell to the cells
+upwind of it, is split by energy group: each of the first
+:math:`\min(\text{groups}, \text{ranks})` ranks corrects all cells in its own
+groups, from a few numbers per face and group. When HDF5 is built with MPI-IO,
+every rank writes its own cells into the output file; otherwise rank 0 writes
+it. The result does not depend on
+the partitioning. The other combinations of ``method`` and ``ray_tracer``
+require one rank. ``conservation_correction=False`` leaves the correction out;
+see `Without the conservation correction`_.
+
+Conservation report
+-------------------
+
+For each source the solver reports the conservation correction of the
+ray-traced cells: the smallest and largest scale factor :math:`\alpha`, the
+number of cell-group pairs in bands of :math:`|\alpha - 1|`, the number of
+pairs in which the removal vanishes and the outgoing faces share the source
+equally, and the largest balance residual left in a cell, relative to what
+enters the cell. The residual is at round-off, in voids too, except where the
+removal vanishes and the outgoing faces share what enters: there it is the
+removal left in the cell, at most :math:`10^{-12}` of what enters, and zero in a
+void.
+
+The scale factor reconciles two quadratures of the same ray-traced field, the
+leakage through the faces and the removal in the volume. It is close to one
+where both resolve the flux. A factor far from one marks a cell where they do
+not: next to the source, in an optically thick cell, or in a cell cut by the
+shadow of a material edge, where the flux is discontinuous. The correction
+closes the balance of such a cell but does not recover the shape of the flux in
+it; refine the mesh there.
+
+Without the conservation correction
+-----------------------------------
+
+``conservation_correction=False``, which requires ``method="ray_trace"``, skips
+the correction: every cell keeps the flux projected from its ray-traced values,
+and the cells integrated exactly over direction keep their exact integrals. The
+flux is still the same, bit for bit, on any number of ranks and threads.
+
+What is lost is the balance. No cell balances what enters it, and the balance
+table of the solver, which then compares the source with the removal of the
+projected flux and the ray-traced leakage through the vacuum boundary, does not
+close: its residual is the quadrature error of the mesh, and the solver says
+that it is not expected to vanish. A collided problem that reads the file takes
+its first-collision source and the uncollided outflow from the uncorrected
+flux, so its own balance is off by the same amount.
+
+What is gained is that the flux of a cell depends on that cell alone. The
+correction passes the corrected leakage of a cell to the cells downwind of it
+as their inflow. A cell whose outgoing leakage is poor, such as a cell cut by
+the edge of a beam or by the shadow of a material edge, therefore changes the
+scale factors of the cells behind it, including cells whose projected flux was
+accurate. Without the correction that error stays in the cell where it arises.
+The pass over all cells, with the exchange of their data and the return of the
+scale factors, also goes away.
+
+There is then no conservation report, and the diagnostics file holds neither
+scale factors nor balance residuals; its attribute ``conservation correction``
+is 0. With ``method="sweep"`` the switch is rejected, because the corrected
+leakage of the near-source cells is the inflow of the swept cells.
+
+``diagnostics_file`` on :py:class:`pyopensn.solver.UncollidedSolver` names a
+second HDF5 file that holds the scale factor and the balance residual of every
+ray-traced cell and the balance residual of every swept cell, for each source.
+The solver ends with the wall time spent in each phase: material hull, cell
+ordering, ray tracing, conservation correction, bulk sweep, image sources,
+balance and moments, and output.
+
+Searching the material hull
+---------------------------
+
+With ``ray_tracer="material_hull"`` the cost of a path is that of finding the
+triangles of the hull it crosses. ``hull_tracer_search`` selects how they are
+found. The three choices give the same crossings, and so the same result to the
+last bit, except with reflecting boundaries and several point sources: there
+``"source_directions"`` adds the images of one source at a time to the flux and
+the other two add those of all the sources together, so the results agree to
+round-off.
+
+* ``"segment"`` searches a bounding volume hierarchy of the hull for every
+  path. ``hull_tracer_leaf_size`` sets the largest number of triangles in a
+  leaf of the hierarchy.
+* ``"cell_shaft"`` searches the hierarchy once for all the paths from a cell to
+  a source and tests each of them against every triangle found. It pays off
+  only when few triangles lie between the cell and the source.
+* ``"source_directions"`` bins the triangles by direction seen from the source,
+  on the faces of a cube centered at the source. A path tests the triangles of
+  its direction that are not farther from the source than its start point.
+  There is no search, and the number of triangle tests per path does not grow
+  with the size of the hull. ``hull_tracer_direction_bins`` sets the number of
+  bins along each side of a face of the cube, 128 by default. Each rank builds
+  the table of a source before it traces its cells to that source, and holds
+  one table at a time. The memory of the table grows with the square of the
+  number of bins: at 4096 bins, a cube seen from its center needs about
+  :math:`2 \times 10^8` entries. The table is counted before it is allocated,
+  and a table that would need more than about 2 GiB while it is built is not
+  built: that source uses ``"segment"`` instead, with a warning that gives the
+  estimate.
+
+The default, ``"auto"``, is ``"source_directions"`` with ``method="ray_trace"``
+and ``"segment"`` with ``method="sweep"``. A value given explicitly is used
+with either method.
+
+Paths to the images of a source in reflecting boundaries are straight segments
+in the hull mirrored across the reflecting planes. They are traced from every
+cell with either method, so with ``"auto"`` they use ``"source_directions"``.
+With ``"cell_shaft"`` they use ``"segment"``.
+
+With every cell ray traced, ``"source_directions"`` with 128 bins took 2.3 to
+3.7 times less solver time than ``"segment"`` on the problems it was measured
+on (a dog-leg duct on 1 rank; two cubes of two materials and a target chamber
+of a million cells on 16 ranks), and 128 bins was within 7% of the best number
+of bins on each of them. The table does not help, or costs more than it saves,
+in these cases:
+
+* a small mesh on many ranks: every rank builds the table of the whole hull
+  for the few cells it owns (0.11 s with ``"segment"`` against 0.12 s on a
+  mesh of 4,800 cells on 16 ranks);
+* ``method="sweep"``, where a table is built for each source and used for the
+  few cells of its near-source region only: no gain with one source, and a
+  ray-tracing phase about twice as long with eight. This is why ``"auto"``
+  keeps ``"segment"`` there.
+
+The table adds memory on every rank, and more with more bins: on a cube of two
+materials placed at random, on 16 ranks, the peak memory of the run was 3.7 GB
+with ``"segment"`` and 5.4, 7.8 and 15.4 GB with 64, 128 and 256 bins. Select
+``"segment"`` or fewer bins when memory is short.
+
+``hull_tracer_statistics=True`` adds a report of the work of the tracer, summed
+over the ranks and threads: the number of paths, of segments (a path folded at
+reflecting boundaries has several), of tests against a bound of triangles (a
+box of the hierarchy, or the rectangle of a triangle in the table of
+directions), of segment-triangle tests and of crossings; the number of
+candidate sets, of box tests made to collect them and of triangles in them;
+the time spent finding the crossings and the part of it spent building the
+candidate sets. The counts do not depend on the machine, which makes them the
+measure to compare the searches with. The search time is a sum over the
+threads, so it compares with the wall time of the ray-tracing phase only on one
+rank and one thread. The same numbers are attributes of the diagnostics file.
+
+The diagnostics file also receives the same numbers for each cell, summed over
+the sources and their images, which shows where in the mesh the search is
+expensive: ``hull tracer cell ids`` holds the global ids of all cells in
+increasing order, whatever the partitioning, and one dataset per number
+(``hull tracer cell paths``, ``hull tracer cell box tests``,
+``hull tracer cell triangle tests``, ``hull tracer cell crossings``,
+``hull tracer cell search time`` and so on) holds the values of the cells in
+that order. A cell that is not ray traced has zeros. The values of the cells add
+up to the totals, except for the table of directions of ``"source_directions"``,
+which is built once per source and rank and belongs to no cell.
+
 Source support
 --------------
 
-The uncollided generator supports:
+The uncollided generator supports two kinds of steady, isotropic sources.
 
-* explicit isotropic :py:class:`pyopensn.source.PointSource` objects.
+* :py:class:`pyopensn.source.PointSource` specifies a point source.
+* :py:class:`pyopensn.source.VolumetricSource` specifies uniform emission
+  within each listed block. It requires ``method="ray_trace"`` and
+  ``ray_tracer="material_hull"``.
 
 The group-wise point-source strengths are total angle-integrated emission
 rates. Angular distributions are not currently supported by the uncollided
@@ -654,15 +997,24 @@ mode, and only a collided problem in the same mode accepts it. A file written
 before the mode was recorded is read as a forward file. As for any problem,
 ``SetAdjoint`` clears the point sources.
 
-Every point source requires a corresponding entry in ``near_source``. The two
-lists are matched by position, so ``near_source`` is required whenever
-``point_sources`` is nonempty.
+With ``method="sweep"`` every point source requires a corresponding entry in
+``near_source``. The two lists are matched by position, so ``near_source`` is
+required whenever ``point_sources`` is nonempty. With ``method="ray_trace"``
+there is no near-source region.
 
-For now, uncollided generation requires each point source to belong to a single
-cell. A source located exactly on a face, edge, or vertex shared by more than
-one cell is rejected as unsupported, as is a source on a reflecting boundary. A
-source on a vacuum boundary emits into the domain only the fraction of its
-strength in the solid angle its cell subtends; the rest is counted as outflow.
+Inside the domain, a point source must belong to a single cell: a source
+located exactly on a face, edge, or vertex shared by more than one cell is
+rejected as unsupported. A source on a vacuum boundary may lie anywhere on it,
+including on an edge or a vertex shared by several cells, such as the corner of
+a symmetric model. Such a source must be on a boundary face to round-off, within
+:math:`10^{-12}` times the shortest edge of that face: a source shared by
+several cells a little inside the boundary is rejected like any other shared
+source inside the domain. It emits into each of its cells only the fraction of its
+strength in the solid angle that cell subtends; the rest leaves the domain
+directly and is counted as outflow. A source may also lie on reflecting
+boundaries; see :ref:`uncollided-source-on-reflecting-planes`. With
+``ray_tracer="material_hull"`` the cells of a source must all have the same
+block id.
 
 .. important::
 
@@ -700,11 +1052,24 @@ point sources. For example, a quadrature approximation uses
 
    Q_{g,q} = q_g(\mathbf{x}_q) J_q w_q
 
-and passes the resulting weighted points through ``point_sources``. The
-uncollided generator does not consume :py:class:`pyopensn.source.VolumetricSource`
-objects directly. Choose the source quadrature and mesh together so that the
-weighted points lie well inside their cells. Verify convergence with respect
-to both the source quadrature and the mesh.
+and passes the resulting weighted points through ``point_sources``. Choose the
+source quadrature and mesh together so that the weighted points lie well inside
+their cells. Verify convergence with respect to both the source quadrature and
+the mesh. Inside the source this converges slowly, because each point source is
+singular where the true source is smooth.
+
+With ``method="ray_trace"`` and ``ray_tracer="material_hull"``, a source that is
+constant in each block can instead be given directly as
+:py:class:`pyopensn.source.VolumetricSource` objects with ``block_ids`` and
+``group_strength``, without a start or end time; a block listed twice counts
+once within a source. Contributions from separate sources add. At each
+spatial quadrature point OpenSn integrates the emission exactly along each
+ray. The angular quadrature for these rays is set by
+``volumetric_source_directions``, independently of the groupset quadrature
+used for the collided solve. The first two entries give the polar and
+azimuthal counts near the source, and the last two give the counts for the
+cone of directions farther away. See :ref:`material-hull-tracer` for the
+integration rule. This flux is not corrected for conservation.
 
 Reflecting boundaries
 ---------------------
@@ -716,10 +1081,16 @@ image-source ray outside the physical domain back into the domain, then
 evaluates attenuation along the resulting physical path. Each image source is
 ray traced to every finite-element volume quadrature point and projected
 directly into the spatial discretization. With :math:`N` reflecting symmetry
-planes, each physical source point produces :math:`2^N-1` image contributions.
+planes, each physical source point inside the domain produces :math:`2^N-1`
+image contributions.
 
 This construction supports up to three planar, mutually orthogonal symmetry
-planes, such as ``xmin``, ``ymin``, and ``zmin``:
+planes, such as ``xmin``, ``ymin``, and ``zmin``. Each must bound the whole
+mesh: the mesh lies on the domain side of its plane, as on a face of its
+bounding box. A reflecting boundary on a re-entrant face of a non-convex mesh,
+which has cells beyond its plane, is rejected. Each must also cover its plane:
+a reflecting boundary that shares its plane with faces of another boundary,
+vacuum for instance, is rejected.
 
 .. code-block:: python
 
@@ -748,6 +1119,60 @@ planes, such as ``xmin``, ``ymin``, and ``zmin``:
 
 The HDF5 file records the reflecting boundary IDs, and the collided problem
 rejects files generated with a different reflector set.
+
+.. _uncollided-source-on-reflecting-planes:
+
+Sources on reflecting planes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A point source may lie on reflecting planes, for example at the centre of a
+symmetric model reduced to an octant, at the corner of three reflecting planes.
+Such a plane is a plane of symmetry of the whole problem, and the image of the
+source across it coincides with the source. The strength given to the source is
+then that of the **whole** source: no image is made across a plane that
+contains the source, the uncollided flux in the domain is the point kernel of
+the whole strength, and a source on :math:`k` reflecting planes emits the
+fraction :math:`2^{-k}` of its strength into the domain. Images across the
+reflecting planes that do not contain the source are made as usual: a source on
+one of two reflecting planes has one image, and a source at the corner of three
+has none. The log reports the number of images made and skipped.
+
+The balance follows the rate emitted into the domain. The production rate is
+:math:`2^{-k}` times the strength, the file stores it as ``production``, and
+its attribute ``source strength`` holds the whole strength. Of the fraction
+:math:`2^{-k}`, what the source cells do not subtend leaves through vacuum
+boundaries that contain the source and is counted as outflow; at the corner of
+three reflecting planes nothing leaves that way. The collided problem, given the
+same reflecting boundaries, reads the production and the outflow from the file.
+Its balance then closes to the residual of the uncollided flux: to round-off
+with the conservation correction when the source lies on every reflecting plane
+and so has no images, and less closely when images, whose flux is not
+corrected, or ``conservation_correction=False`` leave a residual. Its production
+rate is the rate in the domain: with
+the octant of a source of strength :math:`S`, every entry of the balance is
+:math:`1/8` of that of the whole problem. An integrated result, such as a
+reaction rate or a leakage over the octant, divided by the production rate
+is therefore that of the whole problem per neutron of the whole source. A
+pointwise result, such as the scalar flux at a point, is already that of the
+whole source: divide it by :math:`S`, not by the production rate, which would
+give eight times the flux per neutron of the whole source.
+
+This convention is not continuous across the plane. A source of strength
+:math:`S` at a small distance from a reflecting plane emits :math:`S` into the
+domain, and its image adds an equal source on the other side; on the plane, the
+same input emits :math:`S/2` into the domain. The mesh places a source within
+:math:`10^{-6}` of a boundary face on that face, so a source closer than this to
+a reflecting plane, but not on it to round-off, is rejected. On the plane to
+round-off means within :math:`10^{-12}` times the shortest edge of the faces of
+the plane, whatever the distance of the plane from the origin. Place a source
+that is meant to be on the plane exactly on it.
+
+A plain discrete-ordinates point source, without the uncollided flux, puts all
+of its strength into the domain. The equivalent octant problem solved that way
+uses the source strength :math:`S/8`.
+
+:doc:`../tutorials/workflows/data_reuse/uncollided/symmetry_planes` compares an
+octant model with the full problem and with a source off the planes.
 
 Physical source points use the cell-wise near-source conservation correction
 of Woodsford, Ragusa, and Morel (2026) [#woodsford2026]_. A shared scale factor
@@ -789,12 +1214,17 @@ problem's :math:`S_n` angular quadrature.
 Serial generation and parallel reuse
 ------------------------------------
 
-Uncollided generation must run with exactly one MPI rank. The resulting HDF5
-file is partition-independent: every rank in the collided calculation reads
-the same serial file and extracts the cells it owns. Consequently, the
-collided calculation may use one or multiple MPI ranks.
+Uncollided generation must run with exactly one MPI rank, unless every cell is
+ray traced against the material hull (``method="ray_trace"`` with
+``ray_tracer="material_hull"``), which runs on any number of ranks; see
+`Ray tracing every cell`_. In both cases the resulting HDF5 file is
+partition-independent: every rank in the collided calculation reads the same
+file and extracts the cells it owns. Consequently, the collided calculation may
+use one or multiple MPI ranks, whatever the number of ranks that generated the
+file.
 
-For a parallel workflow, run the two stages separately:
+For a parallel workflow with a generation that requires one rank, run the two
+stages separately:
 
 1. Generate the HDF5 file with one rank.
 2. Run the collided input with the desired number of ranks.
@@ -936,6 +1366,13 @@ This is a solver-level method, exposed on
 :py:class:`pyopensn.solver.NonLinearKEigenSolver`. It computes the particle
 balance for the problem and returns a dictionary of balance terms.
 
+When a material has more energy groups than the problem transports, the
+table includes ``inactive_transfer_rate``. This is the signed P0 scattering
+rate from simulated groups into the omitted groups, using the transposed
+matrix for an adjoint solve. The balance subtracts this loss separately
+from ``absorption_rate``, which still refers to the full material. If all
+material groups are simulated, the table omits this entry.
+
 Example:
 
 .. code-block:: python
@@ -966,8 +1403,31 @@ On a vacuum boundary the net leakage equals the outgoing current. On a boundary
 with an incident flux (isotropic or arbitrary) it is reduced by the inflow and
 can be negative, and on a reflecting boundary it vanishes at convergence. The
 balance table's ``outflow_rate`` instead sums only the outgoing partial currents.
-Leakage is computed from the face outflow tallies and the stored incident
-boundary fluxes, so it does not require ``save_angular_flux=True``.
+With ``use_source_moments=True``, the sweep uses the loaded source moments
+in place of volumetric, point and prescribed incident sources. The balance
+table and leakage then count zero prescribed inflow. Reflecting boundaries
+continue to return the outgoing flux.
+Leakage is computed from the face outflow tallies of the last sweeps and the
+incident boundary fluxes, so it does not require ``save_angular_flux=True``.
+If the last solve stored the angular flux (``save_angular_flux=True``,
+``deterministic_sweeps=True``, or time-dependent mode) and nothing has replaced
+it since, the incident fluxes are those the sweeps used, as the solve recorded
+them.
+Otherwise, they are read from the boundaries as they are when
+``ComputeLeakage()`` is called, so boundary options changed after the solve
+change the result. With ``use_source_moments`` the sweeps apply no boundary
+source, so a boundary that is not reflecting then contributes no inflow.
+``ZeroPsi()``, ``ReadAngularFluxes()``, and restart data replace the stored
+angular flux and discard the record, but the outflow tallies keep the values of
+the last sweep.
+
+After a time step with ``theta < 1``, the sweeps solve for the angular flux at
+:math:`t^{n+\theta}`, so the leakage is at that time, not at the end of the
+step. Time-dependent mode stores the angular flux, so every completed time step
+records the incident fluxes its sweeps used, including those of time-dependent
+boundary sources and reflecting boundaries. ``ComputeLeakage()`` rejects an
+angular flux left mixed by a time step that failed after its sweeps began to
+overwrite it, until a solve completes.
 
 Writing and Reading Transport State
 ===================================
@@ -990,9 +1450,23 @@ These are useful for:
 * response studies,
 * source-driven workflows that reuse previously computed fields.
 
+``WriteFluxMoments`` saves the current iterate (``GetPhiNewLocal()``).
+``ReadFluxMoments`` loads the previous iterate (``GetPhiOldLocal()``). After a
+forward solve, ``GetScalarFluxFieldFunction()`` and ``WriteFluxMoments`` still
+use the current solution.
+Use ``ReadFluxMomentsAndMakeSourceMoments`` to build source moments directly
+from a saved flux, or the restart interface to restore a solver state.
+
 Flux-moment and angular-flux files are written one per rank (``<file_base><rank>.h5``)
-and must be read with the same rank count and mesh partition. Angular-flux files
-also record each groupset's quadrature directions and weights, and a file whose
+and must be read with the same rank count and mesh partition. Flux and source
+moment files store the degree and order of every spherical harmonic in
+``moment_harmonics``. The reader matches these pairs to the current problem, so a
+different ordering of the same harmonics preserves the direction of the current.
+It rejects duplicate or incompatible pairs. For older files without labels, use
+the same moment order as the writer. The reader assumes this order and warns
+when there is more than one moment.
+
+Angular-flux files also record each groupset's quadrature directions and weights, and a file whose
 quadrature differs from the problem's is rejected even when the number of
 directions matches. Problem-owned solution files also record whether the solution
 is forward or adjoint and, for an adjoint, whether it is in the internal sweep or
@@ -1044,15 +1518,23 @@ The total response through a surface that separates the forward source from
 the detector scored by the adjoint source equals the detector response when
 the normal points from the source side to the detector side, and its negative
 otherwise. Name the side the source is on: ``x20_u`` when the source is at
-x < 20, ``x20_d`` when it is at x > 20. A surface that does not separate the
-source from the detector gives zero, its outgoing and incoming parts
-cancelling. The :doc:`surface-response tutorial
+x < 20, ``x20_d`` when it is at x > 20. If the source and detector both
+lie entirely on the same side, the outgoing and incoming parts cancel.
+The :doc:`surface-response tutorial
 <../tutorials/applications/detector_response/surface_response/surface_resp>`
 works through both cases for two detectors on opposite sides of a source.
 
-Interior surfaces must lie on cell faces: a plane that cuts through a cell is
-rejected, because the surface would have a hole there and would no longer
-separate the source from the detector.
+If the source or detector extends across the plane, split each into its
+contributions on the two sides. For ``x20_u``, the total is the response of
+the right detector to the left source minus the response of the left detector
+to the right source, where left means x < 20 and right means x > 20.
+The two same-side pairs each give zero net current. The total can therefore
+be nonzero even when both the source and detector span the plane.
+
+Give each interior surface a nonempty name. Interior
+surfaces must lie on cell faces. OpenSn rejects a plane that cuts through a
+cell because a hole in the surface would prevent it from separating the
+source from the detector.
 
 A boundary, written with ``boundary_surfaces``, pairs upwind values, which the
 file stores for boundary tags: the boundary-condition value of each problem (0
@@ -1125,8 +1607,10 @@ geometries, selected by the ``coord_sys`` argument of the mesh generator (the
 problem class has no coordinate-system parameter of its own):
 
 * 2D cylindrical (``r-z``) geometry: a 2D mesh with ``coord_sys="cylindrical"``
-  and :py:class:`pyopensn.aquad.GLCProductQuadrature2DRZ`. The boundaries are
-  ``rmin``, ``rmax``, ``zmin``, and ``zmax``.
+  and :py:class:`pyopensn.aquad.GLCProductQuadrature2DRZ`. Orthogonal meshes
+  use ``rmin``, ``rmax``, ``zmin``, and ``zmax``. Imported unstructured meshes
+  use the boundary names in the file. Each boundary face must be at constant
+  ``r`` or constant ``z``.
 * 1D spherical geometry: a 1D mesh along the radius with
   ``coord_sys="spherical"`` and
   :py:class:`pyopensn.aquad.GLProductQuadrature1DSpherical`. The boundaries are
@@ -1148,16 +1632,23 @@ every rank.
 
 Requirements and current limitations:
 
-* ``angle_aggregation_type`` must be ``"single"`` (the default) or
-  ``"azimuthal"``. In 1D spherical geometry ``"azimuthal"`` forms one inward and
-  one outward angle set.
+* Unstructured ``r-z`` meshes require ``angle_aggregation_type="single"``
+  (the default). Orthogonal ``r-z`` meshes and 1D spherical meshes also
+  support ``"azimuthal"``. In 1D spherical geometry ``"azimuthal"`` forms one
+  inward and one outward angle set.
 * ``sweep_type`` may be ``"AAH"`` or ``"CBC"`` in both geometries on the CPU.
-  CBC requires an acyclic spatial sweep graph, which the 1D radial mesh satisfies.
+  The 1D radial mesh has an acyclic spatial sweep graph. Host CBC can break
+  spatial sweep cycles in RZ geometry with ``allow_cycles=True``.
   Both sweep types use the same angular redistribution, starting
   direction, and boundary treatment.
 * In ``r-z``, reflecting boundaries are supported only on the symmetry axis
-  (``rmin`` at :math:`r = 0`) and on constant-``z`` boundaries. An inner radial
-  boundary at :math:`r > 0` (an annulus) may be vacuum or isotropic.
+  (``rmin`` at :math:`r = 0`) and on constant-``z`` boundaries. Both the inner
+  and outer radial walls of an annulus accept ``"vacuum"``, ``"isotropic"``, and
+  ``"arbitrary"``. For an angular callback, tabulate the axisymmetric inflow
+  using the groupset quadrature. In ``quad.omegas[direction_index]``, ``x``,
+  ``y``, and ``z`` are the radial, axial, and azimuthal direction cosines.
+  The quadrature represents both signs of the azimuthal component with
+  one nonnegative value.
 * In 1D spherical geometry the outer surface may be reflecting
   (:math:`\mu \to -\mu`); it is lagged by one sweep, so the inner iteration
   resolves it.

@@ -19,6 +19,8 @@
 # The independent Crank-Nicolson matrix recurrence with dt=0.05 gives
 # [phi0(2s), phi1(2s)] = [3.67255711, 1.03555331].
 
+# Both Crank-Nicolson values agree with the gold within 1e-6.
+
 import os
 import sys
 
@@ -26,15 +28,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import FromFileMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import FromFileMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 if __name__ == "__main__":
 
@@ -96,6 +97,7 @@ if __name__ == "__main__":
             "save_angular_flux": True,
             "verbose_inner_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     # Create the time-dependent solver without stop_time, we will loop in Python

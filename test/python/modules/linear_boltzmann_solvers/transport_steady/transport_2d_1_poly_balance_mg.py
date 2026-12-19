@@ -11,15 +11,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
 
 if __name__ == "__main__":
 
@@ -93,14 +92,12 @@ if __name__ == "__main__":
                 "group_strength": bsrc,
             },
         ],
-        options={
-            "max_ags_iterations": 100,
-            "ags_tolerance": 1.0e-6,
-        },
     )
 
     # Initialize and Execute Solver
-    ss_solver = SteadyStateSourceSolver(problem=phys, compute_balance=True)
+    ss_solver = SteadyStateSourceSolver(
+        problem=phys, compute_balance=True, max_ags_iterations=100, ags_tolerance=1.0e-6
+    )
     ss_solver.Initialize()
     ss_solver.Execute()
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/discrete_ordinates_keigen_acceleration.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/psi_storage/psi_local_storage.h"
 #include "framework/data_types/ndarray.h"
 #include "framework/math/unknown_manager/unknown_manager.h"
 
@@ -26,7 +27,7 @@ private:
   void ComputeBoundaryFactors();
   void AssembleDiffusionBCs() const;
 
-  void ComputeClosures(const std::vector<std::vector<double>>& psi);
+  void ComputeClosures(const PsiLocalStorage& psi);
   std::vector<double> ComputeSourceCorrection() const;
 
   void SetNodalDiffusionFissionSource(const std::vector<double>& phi0,
@@ -37,8 +38,16 @@ private:
 
   /// Spatial discretization method, from parameters
   const std::string sdm_;
+  /// Absolute residual tolerance of the diffusion solves, from parameters
+  const double l_abs_tol_;
+  /// Maximum diffusion solve iterations, from parameters
+  const unsigned int max_iters_;
+  /// Maximum inner power iteration count, from parameters
+  const int pi_max_its_;
+  /// k-eigenvalue tolerance for inner power iterations, from parameters
+  const double pi_k_tol_;
 
-  std::vector<std::vector<double>>& psi_new_local_;
+  PsiLocalStorage& psi_new_local_;
 
   /// Grid dimension, set in Initialize()
   unsigned int dimension_;
@@ -58,7 +67,6 @@ private:
    * Work vectors
    */
   ///@{
-  std::vector<double> phi_ell_;
   std::vector<double> phi0_;
   std::vector<double> phi0_old_;
   std::vector<double> phi0_m_;
@@ -70,22 +78,6 @@ public:
   static InputParameters GetInputParameters();
 
   static std::shared_ptr<SMMAcceleration> Create(const ParameterBlock& params);
-
-private:
-  /**
-   * Obtain the index of the associated node on the opposing side of a face.
-   * Given a node, go through the nodes of a neighbor cell to find a matching
-   * node. This routine returns the local cell node index of the specified node
-   * for the neighboring cell.
-   *
-   * \param node The node to find an associated node for.
-   * \param nbr_nodes The cell nodes on a neighbor cell.
-   * \param epsilon A matching tolerance.
-   * \return The local cell node index on the neighboring cell.
-   */
-  static int MapAssociatedFaceNode(const Vector3& node,
-                                   const std::vector<Vector3>& nbr_nodes,
-                                   double epsilon = 1.0e-12);
 };
 
 } // namespace opensn

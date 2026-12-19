@@ -18,18 +18,21 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.fieldfunc import FieldFunctionInterpolationPoint
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import Vector3
-    from pyopensn.mesh import FromFileMeshGenerator
-    from pyopensn.solver import UncollidedProblem, UncollidedSolver
-    from pyopensn.source import PointSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.fieldfunc import FieldFunctionInterpolationPoint
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import Vector3
+from pyopensn.mesh import FromFileMeshGenerator
+from pyopensn.solver import UncollidedProblem, UncollidedSolver
+from pyopensn.source import PointSource
+from pyopensn.xs import MultiGroupXS
 
 sys.path.append(os.path.dirname(__file__))
 utils = importlib.import_module("uncollided_unstructured_utils")
+
+# Optional argument: the ray tracer of the uncollided problem.
+if "ray_tracer" not in globals():
+    ray_tracer = "cell_walk"
 
 
 def analytic_flux(source, point, sigma_t):
@@ -80,6 +83,7 @@ if __name__ == "__main__":
         boundary_conditions=[{"name": "xmin", "type": "reflecting"}],
         exact_near_source_leakage=True,
         scattering_order=0,
+        ray_tracer=ray_tracer,
     )
     solver = UncollidedSolver(problem=problem, file_name=output_file, progress_interval=0)
     solver.Initialize()

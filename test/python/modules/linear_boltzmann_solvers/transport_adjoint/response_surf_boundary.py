@@ -48,17 +48,16 @@ def global_max(value):
     return MPI.COMM_WORLD.allreduce(value, op=MPI.MAX)
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature2DXY, GLCProductQuadrature3DXYZ
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import AngularFluxFunction
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.response import ResponseEvaluator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature2DXY, GLCProductQuadrature3DXYZ
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import AngularFluxFunction
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.response import ResponseEvaluator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 
 def get_option(name, default):
@@ -152,13 +151,13 @@ if __name__ == "__main__":
             options={
                 "save_angular_flux": True,
                 "adjoint": adjoint,
-                "max_ags_iterations": 500,
-                "ags_tolerance": 1.0e-13,
             },
         )
 
     def solve(problem):
-        solver = SteadyStateSourceSolver(problem=problem)
+        solver = SteadyStateSourceSolver(
+            problem=problem, max_ags_iterations=500, ags_tolerance=1.0e-13
+        )
         solver.Initialize()
         solver.Execute()
 

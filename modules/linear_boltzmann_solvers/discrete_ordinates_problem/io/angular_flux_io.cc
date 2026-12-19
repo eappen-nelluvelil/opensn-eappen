@@ -39,9 +39,11 @@ DiscreteOrdinatesProblemIO::WriteAngularFluxes(
                           "WriteAngularFluxes is not available with an uncollided flux: the "
                           "angular flux holds only the collided part.");
 
-  // Select source vector
-  std::vector<std::vector<double>>& src =
-    opt_src.has_value() ? opt_src.value().get() : do_problem.GetPsiNewLocal();
+  // The source is either the caller's vectors, in nodal order, or the problem's angular flux, which
+  // is read element by element into the output buffer of one groupset at a time.
+  const std::vector<std::vector<double>>* src =
+    opt_src.has_value() ? &opt_src.value().get() : nullptr;
+  const auto& problem_psi = do_problem.GetPsiNewLocal();
 
   if (role == FluxSolutionRole::UNSPECIFIED and not opt_src.has_value())
     role = do_problem.IsAdjoint() ? FluxSolutionRole::ADJOINT : FluxSolutionRole::FORWARD;
@@ -53,6 +55,21 @@ DiscreteOrdinatesProblemIO::WriteAngularFluxes(
   OpenSnInvalidArgumentIf(
     (role == FluxSolutionRole::ADJOINT) != (orientation != AdjointFluxOrientation::UNSPECIFIED),
     "An adjoint flux file must specify its orientation, while a non-adjoint file must not.");
+  // The problem's storage holds a groupset only where it is allocated, or where the partition
+  // holds none of its values.
+  const auto missing_groupset = [&](const LBSGroupset& groupset)
+  {
+    if (src)
+      return (*src)[groupset.id].size() !=
+             do_problem.GetSpatialDiscretization().GetNumLocalDOFs(groupset.psi_uk_man_);
+    return problem_psi.Size(groupset.id) != 0 and not problem_psi.IsAllocated(groupset.id);
+  };
+  OpenSnInvalidArgumentIf((src and src->size() != do_problem.GetGroupsets().size()) or
+                            std::any_of(do_problem.GetGroupsets().begin(),
+                                        do_problem.GetGroupsets().end(),
+                                        missing_groupset),
+                          "WriteAngularFluxes requires the angular flux of every groupset. Set "
+                          "`options.save_angular_flux=true` and solve again.");
 
   // Open the HDF5 file only after the arguments are validated, since H5F_ACC_TRUNC discards
   // existing data
@@ -71,9 +88,11 @@ DiscreteOrdinatesProblemIO::WriteAngularFluxes(
   auto num_local_nodes = discretization.GetNumLocalNodes();
   auto num_groupsets = groupsets.size();
 
-  H5CreateAttribute(file.Id(), "num_groupsets", num_groupsets);
-  H5CreateAttribute(file.Id(), "solution_role", static_cast<unsigned int>(role));
-  H5CreateAttribute(file.Id(), "adjoint_orientation", static_cast<unsigned int>(orientation));
+  bool success = true;
+  success &= H5CreateAttribute(file.Id(), "num_groupsets", num_groupsets);
+  success &= H5CreateAttribute(file.Id(), "solution_role", static_cast<unsigned int>(role));
+  success &=
+    H5CreateAttribute(file.Id(), "adjoint_orientation", static_cast<unsigned int>(orientation));
 
   // Store Mesh Information
   std::vector<uint64_t> cell_ids, num_cell_nodes;
@@ -100,14 +119,14 @@ DiscreteOrdinatesProblemIO::WriteAngularFluxes(
   }
 
   // Write mesh data to h5 inside the mesh group
-  H5CreateGroup(file.Id(), "mesh");
-  H5CreateAttribute(file.Id(), "mesh/num_local_cells", num_local_cells);
-  H5CreateAttribute(file.Id(), "mesh/num_local_nodes", num_local_nodes);
-  H5WriteDataset1D(file.Id(), "mesh/cell_ids", cell_ids);
-  H5WriteDataset1D(file.Id(), "mesh/num_cell_nodes", num_cell_nodes);
-  H5WriteDataset1D(file.Id(), "mesh/nodes_x", nodes_x);
-  H5WriteDataset1D(file.Id(), "mesh/nodes_y", nodes_y);
-  H5WriteDataset1D(file.Id(), "mesh/nodes_z", nodes_z);
+  success &= H5CreateGroup(file.Id(), "mesh");
+  success &= H5CreateAttribute(file.Id(), "mesh/num_local_cells", num_local_cells);
+  success &= H5CreateAttribute(file.Id(), "mesh/num_local_nodes", num_local_nodes);
+  success &= H5WriteDataset1D(file.Id(), "mesh/cell_ids", cell_ids);
+  success &= H5WriteDataset1D(file.Id(), "mesh/num_cell_nodes", num_cell_nodes);
+  success &= H5WriteDataset1D(file.Id(), "mesh/nodes_x", nodes_x);
+  success &= H5WriteDataset1D(file.Id(), "mesh/nodes_y", nodes_y);
+  success &= H5WriteDataset1D(file.Id(), "mesh/nodes_z", nodes_z);
 
   // Go through each groupset
   for (const auto& groupset : groupsets)
@@ -121,17 +140,17 @@ DiscreteOrdinatesProblemIO::WriteAngularFluxes(
     auto num_gs_groups = groupset.GetNumGroups();
 
     const auto group_name = "groupset_" + std::to_string(groupset_id);
-    H5CreateGroup(file.Id(), group_name);
-    H5CreateAttribute(file.Id(), group_name + "/num_directions", num_gs_dirs);
-    H5CreateAttribute(file.Id(), group_name + "/num_groups", num_gs_groups);
+    success &= H5CreateGroup(file.Id(), group_name);
+    success &= H5CreateAttribute(file.Id(), group_name + "/num_directions", num_gs_dirs);
+    success &= H5CreateAttribute(file.Id(), group_name + "/num_groups", num_gs_groups);
 
     // The directions and weights identify the quadrature the angular fluxes belong to.
     std::vector<double> omegas;
     omegas.reserve(3 * num_gs_dirs);
     for (const auto& omega : quadrature->GetOmegas())
       omegas.insert(omegas.end(), {omega.x, omega.y, omega.z});
-    H5WriteDataset1D(file.Id(), group_name + "/omegas", omegas);
-    H5WriteDataset1D(file.Id(), group_name + "/weights", quadrature->GetWeights());
+    success &= H5WriteDataset1D(file.Id(), group_name + "/omegas", omegas);
+    success &= H5WriteDataset1D(file.Id(), group_name + "/weights", quadrature->GetWeights());
 
     // Write the groupset angular flux data
     std::vector<double> values;
@@ -141,12 +160,25 @@ DiscreteOrdinatesProblemIO::WriteAngularFluxes(
         for (uint64_t n = 0; n < num_gs_dirs; ++n)
           for (unsigned int g = 0; g < num_gs_groups; ++g)
           {
-            const auto dof_map = discretization.MapDOFLocal(*cell, i, uk_man, n, g);
-            values.push_back(src[groupset_id][dof_map]);
+            if (src)
+            {
+              const auto dof_map = discretization.MapDOFLocal(*cell, i, uk_man, n, g);
+              values.push_back((*src)[groupset_id][dof_map]);
+            }
+            else
+              values.push_back(problem_psi.Get(cell->local_id,
+                                               static_cast<std::uint32_t>(n),
+                                               groupset_id,
+                                               g,
+                                               static_cast<std::uint32_t>(i)));
           }
     }
-    H5WriteDataset1D(file.Id(), group_name + "/values", values);
+    success &= H5WriteDataset1D(file.Id(), group_name + "/values", values);
   }
+  success = success and H5Fflush(file.Id(), H5F_SCOPE_LOCAL) >= 0;
+  OpenSnLogicalErrorIf(not success,
+                       "WriteAngularFluxes: Failed to write " + file_name + " on rank " +
+                         std::to_string(opensn::mpi_comm.rank()) + ".");
 }
 
 void
@@ -158,9 +190,6 @@ DiscreteOrdinatesProblemIO::ReadAngularFluxes(
   AdjointFluxOrientation expected_orientation)
 {
   std::string file_name = file_base + std::to_string(opensn::mpi_comm.rank()) + ".h5";
-
-  std::vector<std::vector<double>>& dest =
-    opt_dest.has_value() ? opt_dest.value().get() : do_problem.GetPsiNewLocal();
 
   log.Log() << "Reading angular flux file from " << file_base;
 
@@ -268,7 +297,12 @@ DiscreteOrdinatesProblemIO::ReadAngularFluxes(
                                " for groupset " + gs + ".");
 
         // A quadrature with the same number of directions is not necessarily the same quadrature.
-        if (H5Has(file.Id(), group_name + "/omegas") and H5Has(file.Id(), group_name + "/weights"))
+        const bool has_omegas = H5Has(file.Id(), group_name + "/omegas");
+        const bool has_weights = H5Has(file.Id(), group_name + "/weights");
+        OpenSnLogicalErrorIf(has_omegas != has_weights,
+                             "Incomplete angular quadrature for groupset " + gs + " in " +
+                               file_name + ". Both directions and weights are required.");
+        if (has_omegas)
         {
           std::vector<double> omegas, weights;
           OpenSnLogicalErrorIf(
@@ -331,12 +365,17 @@ DiscreteOrdinatesProblemIO::ReadAngularFluxes(
         read_groupset(groupset);
     });
 
-  if (not opt_dest.has_value())
+  if (opt_dest.has_value())
   {
-    do_problem.RestoreAdjointSolutionOrientation();
-    do_problem.ClearBoundaryInflow();
+    opt_dest.value().get() = std::move(result);
+    return;
   }
-  dest = std::move(result);
+  // The file holds the nodal order; the storage converts it to its own layout.
+  auto& psi = do_problem.GetPsiNewLocal();
+  for (size_t gs = 0; gs < result.size(); ++gs)
+    psi.SetNodalVector(gs, result[gs]);
+  do_problem.RestoreAdjointSolutionOrientation();
+  do_problem.ClearBoundaryInflow();
 }
 
 DiscreteOrdinatesProblemIO::FaceCentroidKey
@@ -478,11 +517,15 @@ DiscreteOrdinatesProblemIO::WriteSurfaceAngularFluxes(
     OUTSIDE_MESH = 0,
     DUPLICATE_PLANE = 1,
     CUTS_CELL = 2,
-    NUM_ERRORS = 3
+    EMPTY_NAME = 3,
+    NUM_ERRORS = 4
   };
   std::array<int, NUM_ERRORS> local_surface_errors{};
   for (auto it = interior_surfs.begin(); it != interior_surfs.end(); ++it)
   {
+    // A bare _u or _d is not a readable interior tag. Reject it before truncating any file.
+    if (it->first.empty())
+      local_surface_errors[EMPTY_NAME] = 1;
     const auto& [axis, slice] = it->second;
     const auto a = AxisIndex(axis);
     if (slice < global_min[a] - surface_tolerance or slice > global_max[a] + surface_tolerance)
@@ -513,6 +556,7 @@ DiscreteOrdinatesProblemIO::WriteSurfaceAngularFluxes(
   std::array<int, NUM_ERRORS> surface_errors{};
   mpi_comm.all_reduce(
     local_surface_errors.data(), NUM_ERRORS, surface_errors.data(), mpi::op::max<int>());
+  OpenSnInvalidArgumentIf(surface_errors[EMPTY_NAME], "Interior surface names must not be empty.");
   OpenSnInvalidArgumentIf(surface_errors[OUTSIDE_MESH],
                           "An interior surface lies outside the mesh.");
   OpenSnInvalidArgumentIf(surface_errors[DUPLICATE_PLANE],
@@ -649,6 +693,34 @@ DiscreteOrdinatesProblemIO::WriteSurfaceAngularFluxes(
     invalid_boundary_message.empty()
       ? std::string("An invalid boundary surface was requested on another rank.")
       : invalid_boundary_message);
+
+  // After a time step with theta < 1, the stored angular flux is at t^{n+1}, but the recorded
+  // values entering through a boundary with a source are at t^{n+theta}, and those of a reflecting
+  // boundary are the reflection of psi^{n+1} rather than the values the sweeps used. Only vacuum
+  // boundaries, which enter zero at every time, give a record of one time level. The type is the
+  // one the solve recorded the values with, whatever the boundary options are now. Surface
+  // selections may differ by rank, so the ranks agree before any of them throws.
+  int mixed_time_boundary = 0;
+  std::string mixed_time_boundary_message;
+  if (not do_problem.IsBoundaryInflowAtSolutionTime())
+    for (const auto& [bndry_id, bndry] : bndry_tags)
+      if (do_problem.GetBoundaryInflowType(bndry_id) != LBSBoundaryType::VACUUM)
+      {
+        mixed_time_boundary = 1;
+        mixed_time_boundary_message =
+          "Boundary " + bndry +
+          " was not a vacuum boundary in the time step with theta < 1 that produced the angular "
+          "flux, so its entering values would be at another time than the angular flux. Export it "
+          "after a step with theta = 1, or export only vacuum boundaries and interior surfaces.";
+        break;
+      }
+  mpi_comm.all_reduce(mixed_time_boundary, mpi::op::max<int>());
+  OpenSnInvalidArgumentIf(mixed_time_boundary,
+                          mixed_time_boundary_message.empty()
+                            ? std::string("A boundary surface requested on another rank was "
+                                          "not a vacuum boundary in the time step with "
+                                          "theta < 1 that produced the angular flux.")
+                            : mixed_time_boundary_message);
 
   // Interior surfaces are written under generated <name>_u and <name>_d tags, which must not
   // reuse a requested boundary name; otherwise unrelated faces would share one dataset. The name
@@ -888,7 +960,6 @@ DiscreteOrdinatesProblemIO::WriteSurfaceAngularFluxes(
     std::map<std::string, SurfaceData> data_map;
 
     const auto groupset_id = groupset.id;
-    const auto& uk_man = groupset.psi_uk_man_;
     const auto& quadrature = groupset.quadrature;
     const auto num_gs_dirs = quadrature->GetNumAngles();
     const auto num_gs_groups = groupset.GetNumGroups();
@@ -904,7 +975,6 @@ DiscreteOrdinatesProblemIO::WriteSurfaceAngularFluxes(
 
     for (const auto& surface_face : surface_faces)
     {
-      const auto& cell = grid->GetLocalCell(surface_face.cell_local_id);
       auto& surface_data = data_map[surface_face.surface_name];
       const bool on_boundary = surface_face.boundary_id.has_value();
 
@@ -917,12 +987,16 @@ DiscreteOrdinatesProblemIO::WriteSurfaceAngularFluxes(
           const bool enters = adjoint ? mu_d > 0.0 : mu_d < 0.0;
           for (unsigned int g = 0; g < num_gs_groups; ++g)
           {
-            const auto dof_map = discretization.MapDOFLocal(cell, i, uk_man, d, g);
-            surface_data.psi.push_back(psi[groupset_id][dof_map]);
+            const double psi_value = psi.Get(static_cast<std::uint32_t>(surface_face.cell_local_id),
+                                             static_cast<std::uint32_t>(d),
+                                             groupset_id,
+                                             g,
+                                             static_cast<std::uint32_t>(i));
+            surface_data.psi.push_back(psi_value);
             if (not on_boundary)
               continue;
             if (not enters)
-              surface_data.upwind_psi.push_back(psi[groupset_id][dof_map]);
+              surface_data.upwind_psi.push_back(psi_value);
             else
               surface_data.upwind_psi.push_back(
                 do_problem.GetBoundaryInflow(groupset_id,

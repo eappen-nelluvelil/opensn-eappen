@@ -17,7 +17,7 @@ TRANSPORT_KEIGEN_DIR = (
     REPO_ROOT / "test" / "python" / "modules" / "linear_boltzmann_solvers" / "transport_keigen"
 )
 
-DEFAULT_METHODS = ("pi", "pi_cmfd", "pi_scdsa", "pi_smm", "jfnk")
+DEFAULT_METHODS = ("pi", "pi_cmfd", "pi_scdsa", "jfnk")
 
 
 @dataclass
@@ -125,7 +125,7 @@ def build_command(
                 "--py",
                 "cmfd_verbose=True",
                 "--py",
-                "cmfd_group_aggregation_size=4",
+                "cmfd_coarse_groups=2",
             ]
         )
     return cmd

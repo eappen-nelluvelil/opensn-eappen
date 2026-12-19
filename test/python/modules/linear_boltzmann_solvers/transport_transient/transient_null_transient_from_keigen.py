@@ -44,20 +44,19 @@ def MPIAllReduce(value, op="sum"):
     return comm.allreduce(value, op=_mpi_ops[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLCProductQuadrature2DXY, GLProductQuadrature1DSlab
-    from pyopensn.source import VolumetricSource
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        NonLinearKEigenSolver,
-        PowerIterationKEigenSolver,
-        SteadyStateSourceSolver,
-        TransientSolver,
-    )
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLCProductQuadrature2DXY, GLProductQuadrature1DSlab
+from pyopensn.source import VolumetricSource
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    NonLinearKEigenSolver,
+    PowerIterationKEigenSolver,
+    SteadyStateSourceSolver,
+    TransientSolver,
+)
 
 FUEL = {
     "sigma_t": [1.0, 2.0],
@@ -147,9 +146,8 @@ def keigen_drift(eigen_solver, sweep_type, theta, groupsets, use_precursors=True
         "verbose_inner_iterations": False,
         "verbose_outer_iterations": False,
     }
-    if groupsets > 1:
-        options["ags_tolerance"] = 1.0e-13
-        options["max_ags_iterations"] = 1000
+    # Across-groupset settings of every solver of this case
+    ags = {"ags_tolerance": 1.0e-13, "max_ags_iterations": 1000} if groupsets > 1 else {}
     problem = DiscreteOrdinatesProblem(
         mesh=grid,
         num_groups=2,
@@ -179,10 +177,12 @@ def keigen_drift(eigen_solver, sweep_type, theta, groupsets, use_precursors=True
         options=options,
     )
     if eigen_solver == "pi":
-        solver = PowerIterationKEigenSolver(problem=problem, k_tol=1.0e-13, max_iters=2000)
+        solver = PowerIterationKEigenSolver(
+            problem=problem, k_tol=1.0e-13, max_iters=2000, **ags
+        )
     else:
         solver = NonLinearKEigenSolver(
-            problem=problem, nl_abs_tol=1.0e-13, nl_rel_tol=1.0e-13, nl_max_its=200
+            problem=problem, nl_abs_tol=1.0e-13, nl_rel_tol=1.0e-13, nl_max_its=200, **ags
         )
     solver.Initialize()
     solver.Execute()
@@ -192,7 +192,7 @@ def keigen_drift(eigen_solver, sweep_type, theta, groupsets, use_precursors=True
     problem.SetTimeDependentMode()
     transient = TransientSolver(
         problem=problem, dt=0.05, stop_time=1.0e9, theta=theta, initial_state="existing",
-        verbose=False,
+        verbose=False, **ags,
     )
     transient.Initialize()
     critical_fuel = load_xs(FUEL, tag + "_critical", nu_factor=1.0 / k)

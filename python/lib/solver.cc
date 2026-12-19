@@ -6,6 +6,7 @@
 #include "framework/logging/log.h"
 #include <pybind11/stl.h>
 #include "framework/runtime.h"
+#include "framework/utils/error.h"
 #include "framework/field_functions/field_function_grid_based.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/discrete_ordinates_keigen_acceleration.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/cmfd_acceleration.h"
@@ -47,6 +48,8 @@ BalanceTableToDict(const BalanceTable& table)
 {
   py::dict values;
   values["absorption_rate"] = table.absorption_rate;
+  if (table.inactive_transfer_rate.has_value())
+    values["inactive_transfer_rate"] = table.inactive_transfer_rate.value();
   values["production_rate"] = table.production_rate;
   values["inflow_rate"] = table.inflow_rate;
   values["outflow_rate"] = table.outflow_rate;
@@ -273,7 +276,7 @@ WrapLBS(py::module& slv)
         imported CEPXS response plus the CSDA energy-space contribution.
     power_normalization_target : float, default=-1.0
         If positive, scale the derived field function so that the raw power field would
-        integrate to this total power.
+        integrate to this total power. Must be finite.
 
     Notes
     -----
@@ -315,7 +318,7 @@ WrapLBS(py::module& slv)
     Parameters
     ----------
     power_normalization_target : float
-        Target total power (must be positive). The returned factor is
+        Target total power (must be finite and positive). The returned factor is
         ``power_normalization_target / global_total_power``, where ``global_total_power`` is the
         same MPI-reduced, kappa-weighted total power ``CreateFieldFunction(..., "power", ...)``
         and the ``power`` field function use.
@@ -492,12 +495,17 @@ WrapLBS(py::module& slv)
       LBSSolverIO::WriteFluxMoments(self, file_base);
     },
     R"(
-    Write flux moments to file.
+    Write the current flux-moment iterate (:py:meth:`LBSProblem.GetPhiNewLocal`) to file.
 
     Parameters
     ----------
     file_base: str
         File basename.
+
+    Raises
+    ------
+    RuntimeError
+        If the file cannot be written.
     )",
     py::arg("file_base")
   );
@@ -515,10 +523,18 @@ WrapLBS(py::module& slv)
     expects: after an adjoint solve, the moments are made from the adjoint flux mapped back from
     its physical orientation.
 
+    A lagged across-groupset source, such as the annihilation photons of a CSDA problem with
+    positrons, is included as the latest solve or restart read left it.
+
     Parameters
     ----------
     file_base: str
         File basename.
+
+    Raises
+    ------
+    RuntimeError
+        If the file cannot be written.
     )",
     py::arg("file_base")
   );
@@ -526,6 +542,13 @@ WrapLBS(py::module& slv)
     "ReadFluxMomentsAndMakeSourceMoments",
     [](LBSProblem& self, const std::string& file_base, bool single_file_flag)
     {
+      // A lagged source is solver state that the flux does not determine, so the source moments
+      // of a flux file cannot include it.
+      OpenSnLogicalErrorIf(self.HasLaggedAGSSource(),
+                           self.GetName() +
+                             ": ReadFluxMomentsAndMakeSourceMoments does not support a problem "
+                             "with a lagged across-groupset source, such as CSDA positron "
+                             "annihilation photons, because a flux file does not determine it.");
       // Source moments are used in the solver orientation, so a physical adjoint flux is mapped
       // back. The file must record the problem's mode.
       std::vector<double> file_phi;
@@ -556,6 +579,13 @@ WrapLBS(py::module& slv)
         True to read the single file ``<file_base>.h5`` instead of the per-rank file
         ``<file_base><rank>.h5``. Serial runs only: a multi-rank run raises ``ValueError``
         before any file is opened.
+
+    Raises
+    ------
+    RuntimeError
+        If the problem has a lagged across-groupset source, such as the annihilation photons of
+        a CSDA problem with positrons. That source depends on the energy slope of the positron
+        flux, which a flux file does not hold.
     )",
     py::arg("file_base"),
     py::arg("single_file_flag")
@@ -595,7 +625,12 @@ WrapLBS(py::module& slv)
       LBSSolverIO::ReadFluxMoments(self, file_base, single_file_flag);
     },
     R"(
-    Read flux moment data.
+    Read flux moments into the previous iterate (:py:meth:`LBSProblem.GetPhiOldLocal`).
+
+    In a forward problem, the current iterate used by
+    :py:meth:`LBSProblem.GetScalarFluxFieldFunction` and :py:meth:`LBSProblem.WriteFluxMoments`
+    stays unchanged. Use :py:meth:`LBSProblem.ReadFluxMomentsAndMakeSourceMoments` to build
+    source moments from the file.
 
     Parameters
     ----------
@@ -627,7 +662,10 @@ WrapLBS(py::module& slv)
     ------
     ValueError
         If the problem has an uncollided flux, whose stored angular flux holds only the collided
-        part.
+        part, or if the problem does not store angular fluxes. Enable ``options.save_angular_flux``
+        before the solve to retain them.
+    RuntimeError
+        If the file cannot be written.
     )",
     py::arg("file_base")
   );
@@ -672,9 +710,9 @@ WrapLBS(py::module& slv)
         aligns with the positive axis and '<name>_d' for faces with the opposite orientation.
         An interior surface must lie inside the mesh, on cell faces (it may not cut through a
         cell), must match at least one cell face, and may not share a plane with another interior
-        surface. Neither its name nor its
-        generated tags may equal a requested boundary name. It may not coincide with an exterior
-        boundary; export that boundary by name using boundary_surfaces instead.
+        surface. Use a nonempty name. Neither the name nor its generated tags may equal a
+        requested boundary name. An interior surface may not coincide with an exterior boundary.
+        Export that boundary by name using boundary_surfaces instead.
 
     Notes
     -----
@@ -693,7 +731,12 @@ WrapLBS(py::module& slv)
     angular flux used, which the solver records when it finishes, so boundary conditions changed
     after the solve do not affect the file. An angular flux that has not come from a completed
     solve, because it was zeroed, read from a file, loaded from restart data, or reset by a mode
-    change, has no such record and cannot be written.
+    change, has no such record and cannot be written. After a time step with ``theta < 1`` the
+    angular flux is at the end of the step, but the sweeps used the boundary values at
+    ``t + theta * dt``, so a boundary tag is accepted only for a boundary that was a vacuum
+    boundary in that step, whose entering values are zero at every time. Boundary options changed
+    after the step do not change this. Steady-state solves and steps with ``theta = 1`` have no
+    such restriction.
 
     Raises
     ------
@@ -701,10 +744,12 @@ WrapLBS(py::module& slv)
         If ``options.save_angular_flux`` is false; if the stored angular flux has not come from a
         completed solve; if the problem is in adjoint mode and its solution is not in the physical
         orientation left by an adjoint solve; if a boundary name is
-        unknown or not on the mesh; or if an interior surface has an invalid axis, lies outside the
-        mesh, cuts through a cell, shares a plane with another interior surface, coincides with an
-        exterior boundary, matches no mesh faces, or has a name or generated tag equal to a requested boundary
-        name.
+        unknown or not on the mesh; if the angular flux comes from a time step with ``theta < 1``
+        and a requested boundary was not a vacuum boundary in that step.
+        An interior surface is also rejected if it has an empty name or an invalid axis, lies
+        outside the mesh, cuts through a cell, shares a plane with another interior surface,
+        coincides with an exterior boundary, matches no mesh faces, or has a name or generated
+        tag equal to a requested boundary name.
         A problem with an uncollided flux is also rejected, because its stored angular flux holds
         only the collided part.
     RuntimeError
@@ -880,7 +925,7 @@ WrapLBS(py::module& slv)
         List of new point sources to be added to the problem. When both arguments are given,
         the current sources are cleared before the new ones are added, regardless of keyword
         order. The new list is validated as a whole: a rejected call leaves the problem's
-        sources unchanged.
+        sources unchanged. Null entries are rejected.
 
     Notes
     -----
@@ -924,7 +969,7 @@ WrapLBS(py::module& slv)
         List of new volumetric sources to be added to the problem. When both arguments are given,
         the current sources are cleared before the new ones are added, regardless of keyword
         order. The new list is validated as a whole: a rejected call leaves the problem's
-        sources unchanged.
+        sources unchanged. Null entries are rejected.
 
     Notes
     -----
@@ -943,10 +988,11 @@ WrapLBS(py::module& slv)
         if (c_key == "xs_map")
         {
           auto xs_entries = value.cast<py::list>();
-          for (auto entry : xs_entries)
+          for (std::size_t i = 0; i < xs_entries.size(); ++i)
           {
             InputParameters xs_entry_pars = LBSProblem::GetXSMapEntryBlock();
-            xs_entry_pars.AssignParameters(pyobj_to_param_block("", entry.cast<py::dict>()));
+            xs_entry_pars.AssignParameters(pyobj_to_param_block(
+              "", xs_entries[i].cast<py::dict>(), "xs_map[" + std::to_string(i) + "]"));
             const auto& block_ids =
               xs_entry_pars.GetParam("block_ids").GetVectorValue<unsigned int>();
             auto xs = xs_entry_pars.GetSharedPtrParam<MultiGroupXS>("xs");
@@ -993,10 +1039,11 @@ WrapLBS(py::module& slv)
     precursor storage, GPU carriers, and derived solver state owned by the concrete
     problem are rebuilt for the new cross sections.
 
-    If ``options.use_precursors=True``, this flag remains active across XS-map
+    If ``options.use_precursors=True`` was given, this flag remains active across XS-map
     changes even when the current map has no precursor-bearing material. In that
     case delayed-neutron source terms are simply inactive until a later map provides
-    precursor data again.
+    precursor data again. If it was not given, it is re-evaluated for the new map: it is
+    true when the map has a fissionable material.
 
     Existing precursor concentrations are remapped by local cell and precursor-family
     index. When the new material for a cell has fewer precursor families, extra old
@@ -1130,9 +1177,10 @@ WrapLBS(py::module& slv)
       R"(
     Define an uncollided transport problem for a first-collision calculation.
 
-    The problem stores the mesh, materials, point sources, boundaries, and
-    near-source regions used by :class:`UncollidedSolver`. Its near-source
-    ray-tracing and conservation treatment follow C. Woodsford, J. C. Ragusa,
+    The problem stores the mesh, materials, point and volumetric sources,
+    boundaries, and near-source regions used by :class:`UncollidedSolver`.
+    Its near-source ray-tracing and conservation treatment follow
+    C. Woodsford, J. C. Ragusa,
     and J. E. Morel, "Sweep-based uncollided-flux treatment on unstructured
     grids," Progress in Nuclear Energy, vol. 200, 106524, 2026,
     https://doi.org/10.1016/j.pnucene.2026.106524.
@@ -1155,8 +1203,11 @@ WrapLBS(py::module& slv)
     num_groups : int
         Number of energy groups.
     groupsets : List[Dict], default=[]
-        Groupset definitions required by the common LBS problem interface. The
-        uncollided calculation itself does not use an angular quadrature.
+        Groupset definitions required by the common LBS problem interface.
+        The uncollided calculation does not require a groupset angular
+        quadrature. For volumetric sources, ``volumetric_source_directions``
+        sets the angular quadrature for the rays independently of the
+        groupset quadrature used in the collided solve.
     xs_map : List[Dict], default=[]
         Block-to-cross-section mappings. Total cross sections are used for
         attenuation and are recorded in the output file for compatibility
@@ -1166,19 +1217,59 @@ WrapLBS(py::module& slv)
         ``type`` entries as ``DiscreteOrdinatesProblem``. Reflecting boundaries
         are represented with directly projected image sources and must be
         planar, mutually orthogonal symmetry planes without an opposing
-        reflecting plane.
+        reflecting plane. No image is made across a reflecting plane that
+        contains a source.
     point_sources : List[pyopensn.source.PointSource], default=[]
-        Explicit point sources. At least one point source is required. For now,
-        each source must belong to a single cell; sources exactly on faces,
-        edges, or vertices shared by more than one cell are rejected, as are
-        sources on a reflecting boundary. A source on a vacuum boundary emits
-        into the domain only the fraction of its strength in the solid angle
-        that its cell subtends; the rest is counted as outflow.
+        Explicit point sources, each given by ``strength``, without a
+        ``strength_function`` or a start or end time: generation is steady.
+        At least one point or volumetric source is required. Inside
+        the domain a source must belong to a single cell; sources exactly on
+        faces, edges, or vertices shared by more than one cell are rejected.
+        A source on the domain boundary may be shared by several cells, for
+        example at a corner of the domain. It emits into each of its cells only
+        the fraction of its strength in the solid angle that the cell subtends.
+        On a vacuum boundary the rest is counted as outflow. A source on
+        :math:`k` reflecting boundaries has the strength of the whole source,
+        whose image across those planes coincides with it: the uncollided flux
+        is that of the whole strength, and the fraction :math:`2^{-k}` of it
+        emitted into the domain is the production rate. At the corner of three
+        reflecting planes, give the strength of the whole source; the
+        production rate is one eighth of it. A source within :math:`10^{-6}` of
+        a reflecting boundary but not on it is rejected.
+    volumetric_sources : List[pyopensn.source.VolumetricSource], default=[]
+        Volumetric sources, given by ``block_ids`` and ``group_strength`` only
+        (no logical volume, no function, and no ``start_time`` or ``end_time``):
+        a constant emission rate per unit
+        volume in each group, in every cell of the listed blocks. They require
+        ``method='ray_trace'`` and ``ray_tracer='material_hull'``. At every
+        volume quadrature point, rays are traced towards the sources over an
+        angular quadrature (see ``volumetric_source_directions``), folded at
+        the reflecting boundaries, and the emission along each ray is
+        integrated exactly, piece by piece between hull crossings; the
+        scalar flux and the moments follow from the angular quadrature. The
+        flux inside a source is then as accurate as outside, unlike point
+        sources placed at quadrature points of the source. The flux of the
+        volumetric sources is not corrected for conservation, whatever
+        ``conservation_correction``. The balance table includes this flux as
+        projected, so closure to round-off is not guaranteed.
+    volumetric_source_directions : List[int], default=[32, 64, 16, 32]
+        Angular quadrature of the volumetric sources: the numbers of polar
+        (Gauss-Legendre) and azimuthal (uniform) directions over the whole
+        sphere at points within 1.25 radii of the centre of the sphere that
+        bounds the emitting cells and their images across the reflecting
+        boundaries, then the numbers over the cone that holds that sphere at
+        points farther away: exactly four numbers, [polar, azimuthal, polar,
+        azimuthal], the polar numbers between 1 and 1024, a cap that bounds
+        the cost of finding the Gauss-Legendre roots, and the azimuthal
+        numbers between 1 and 4096. The cost of the volumetric sources is
+        proportional to the number of directions; the error is that of the
+        angular quadrature of a flux with the edges of the sources in it.
     near_source : List[pyopensn.logvol.LogicalVolume]
         Near-source ray-traced region for each point source, in the same order
-        as ``point_sources``. This list is required whenever point sources are
-        provided. Its length must equal the number of point sources, and every
-        point source must lie in its corresponding region.
+        as ``point_sources``. With ``method='sweep'`` this list is required
+        whenever point sources are provided. Its length must equal the number
+        of point sources, and every point source must lie in its corresponding
+        region. With ``method='ray_trace'`` it must be omitted.
     scattering_order : int, default=0
         Maximum spherical-harmonic order written to the HDF5 file. It must be
         at least the scattering order of the collided problem that consumes
@@ -1192,11 +1283,114 @@ WrapLBS(py::module& slv)
         sensitive to where the source lies in its cell. Each treated cell costs
         additional ray tracing. Non-convex cells keep the quadrature
         treatment.
+    method : {'sweep', 'ray_trace'}, default='sweep'
+        Treatment of the cells outside the near-source regions. ``'sweep'``
+        solves the advection-removal equation of the uncollided flux in them
+        with a sweep from the source outward. ``'ray_trace'`` ray traces every
+        cell and applies the conservation correction of the near-source cells
+        to all of them, from the source outward; there is then no sweep and no
+        near-source region. Its cost is that of tracing every volume and face
+        quadrature point of the mesh for every source, which
+        ``ray_tracer='material_hull'`` keeps independent of the number of cells
+        along each path.
+    conservation_correction : bool, default=True
+        Scale the flux and the outgoing leakage of each ray-traced cell by one
+        factor per group so that the cell balances what enters it, from the
+        source outward (Woodsford et al., 2026, Eqs. 24-25). ``False``
+        requires ``method='ray_trace'`` and keeps in every cell the flux
+        projected from its ray-traced values. The balance is then enforced in
+        no cell, and the balance table, made of the removal of the projected
+        flux and of the ray-traced leakage through the boundary, does not
+        close. In return the flux of a cell depends on that cell alone: a
+        cell with a poor outgoing leakage, for instance one cut by the edge of
+        a beam, no longer changes the cells downwind of it, and the
+        correction's pass over all cells is not made.
+    ray_tracer : {'cell_walk', 'material_hull'}, default='cell_walk'
+        How the optical depth between a point and a source is computed.
+        ``'cell_walk'`` follows the path from cell to cell, at a cost
+        proportional to the number of cells along it. ``'material_hull'``
+        intersects the path only with the faces across which the block id
+        changes and with the domain boundary, so its cost does not grow with
+        the number of cells along the path. Both use the same quadrature
+        points and give the same optical depth to round-off. With
+        ``'material_hull'``, a point source must not lie on a face between two
+        block ids.
+    hull_tracer_backend : {'bvh', 'brute_force'}, default='bvh'
+        Implementation of the ``'material_hull'`` ray tracer. ``'bvh'`` uses a
+        bounding volume hierarchy. ``'brute_force'`` tests every triangle of
+        the hull and is meant for verification. Ignored with ``'cell_walk'``.
+    hull_tracer_leaf_size : int, default=4
+        Largest number of triangles in a leaf of the hierarchy of
+        ``hull_tracer_backend='bvh'``, between 1 and 64. Smaller leaves trade
+        segment-triangle tests for segment-box tests.
+    hull_tracer_search : {'auto', 'segment', 'cell_shaft', 'source_directions'}, default='auto'
+        How the ``'material_hull'`` ray tracer finds the triangles a path can
+        cross. The three searches give the same crossings, and so the same
+        result to the last bit, except with reflecting boundaries and several
+        point sources, where ``'source_directions'`` adds the images one source
+        at a time and the results agree to round-off; they differ in cost and
+        memory.
+
+        ``'auto'`` is ``'source_directions'`` with ``method='ray_trace'`` and
+        ``'segment'`` with ``method='sweep'``, except for the paths to image
+        sources, which are traced from every cell with either method and use
+        ``'source_directions'``.
+
+        ``'segment'`` searches the hull for every path.
+
+        ``'cell_shaft'`` searches it once for all the paths from a cell to a
+        source, with the convex hull of the cell's bounding box and the
+        source, and tests each of these paths against every triangle found.
+        It pays off only when few triangles lie between the cell and the
+        source.
+
+        ``'source_directions'`` bins the triangles by direction seen from
+        each source, and a path tests the triangles of its direction that are
+        not farther from the source than its start point. There is no search,
+        and the number of triangle tests per path does not grow with the size
+        of the hull. Each rank holds one table per source at a time, whose
+        size grows with ``hull_tracer_direction_bins``, and building it takes
+        about as long as tracing a few thousand paths. It does not pay off
+        for a small mesh on many ranks, or for the few near-source cells of
+        ``method='sweep'`` with many sources.
+
+        With reflecting boundaries, the paths to the images of a source are
+        traced as straight paths to the source in the hull mirrored across the
+        reflecting planes; ``'source_directions'`` then builds a second table
+        for the source in that hull, and ``'cell_shaft'`` uses ``'segment'``
+        for them.
+    hull_tracer_direction_bins : int, default=128
+        Number of bins along each side of the six faces of the cube of
+        directions of ``hull_tracer_search='source_directions'``, between 1
+        and 4096. More bins shorten the list a path goes through and lengthen
+        the table, which every rank holds; its memory grows with the square of
+        the number of bins. A table that would need more than 2 GiB while it
+        is built is not built, and its source uses ``'segment'``, with a
+        warning.
+    hull_tracer_statistics : bool, default=False
+        Report the work of the ``'material_hull'`` ray tracer at the end of
+        :meth:`UncollidedSolver.Execute`, summed over the ranks and threads:
+        the number of paths; of segments, a ray of a volumetric source folded
+        at reflecting boundaries having several; of tests of a segment against a bound of
+        triangles, which is a box of the hierarchy or the rectangle of a
+        triangle in the table of directions; of segment-triangle tests; of
+        crossings; of candidate sets, one per cell and source with
+        ``'cell_shaft'`` and one per source and rank with
+        ``'source_directions'``, two with reflecting boundaries; of box tests made to collect them and of
+        triangles in them; the time spent finding the crossings; and the part
+        of it spent building the candidate sets. The counts do not depend on
+        the machine. The timing adds two clock readings per path. The same
+        numbers are written to the diagnostics file, as attributes for the
+        totals and as datasets for each cell. Ignored with ``'cell_walk'``,
+        which writes none of them.
+
     Notes
     -----
-    Only explicit point sources are supported by the uncollided generator.
-    Each point source must belong to a single cell. Uncollided generation must
-    run on a Cartesian three-dimensional mesh with exactly one MPI rank.
+    Point sources and volumetric sources given by blocks are supported by the
+    uncollided generator. Uncollided generation must run on a Cartesian three-dimensional mesh. It
+    requires exactly one MPI rank, except with ``method='ray_trace'`` and
+    ``ray_tracer='material_hull'``, which run on any number of ranks and give
+    a result that does not depend on the partitioning.
 
     Point-source placement affects spatial accuracy. The cell containing a
     source is represented by its exact cell average, but a source close to an
@@ -1206,10 +1400,12 @@ WrapLBS(py::module& slv)
     near-source correction does not guarantee that the local flux shape is
     resolved; monitor the reported correction and verify mesh convergence.
 
-    A volumetric source may be approximated externally by multiple weighted
-    point sources, as in the Kobayashi benchmark example. Choose the source
+    A volumetric source may also be approximated by weighted point sources, as
+    in the Kobayashi benchmark example, with any method. Choose the source
     quadrature and mesh together so that those points lie well inside their
-    cells, and verify convergence with respect to both discretizations.
+    cells, and verify convergence with respect to both discretizations; the
+    flux inside the source converges slowly that way, because each point
+    source is singular. ``volumetric_sources`` avoids that error.
 
     With ``options={'adjoint': True}`` the point sources are adjoint sources (for
     example, point detectors) and the file holds their adjoint uncollided flux for an
@@ -1256,7 +1452,8 @@ WrapLBS(py::module& slv)
     mesh : Mesh
         The spatial mesh.
     num_groups : int
-        The total number of energy groups.
+        The number of energy groups to transport. Materials can have more groups, provided that
+        no group beyond ``num_groups`` scatters or produces particles into a transported group.
     groupsets : List[Dict]
         A list of input parameter blocks, each block provides the iterative properties for a
         groupset. The inclusive ranges must partition all groups in order, starting at group 0
@@ -1264,21 +1461,22 @@ WrapLBS(py::module& slv)
 
           - groups_from_to: List[int] (required)
               Two-entry list with the first and last group id for the groupset, e.g. ``[0, 3]``.
-          - angular_quadrature: pyopensn.aquad.AngularQuadrature, optional
-              Handle to an angular quadrature.
-          - angle_aggregation_type: {'polar', 'single', 'azimuthal', 'quadrant', 'octant'},
-            default='single'
-              Angle aggregation method to use during sweeping. ``'quadrant'`` (2D) and
+          - angular_quadrature: pyopensn.aquad.AngularQuadrature (required)
+              Set an angular quadrature for every groupset. Its dimension must match the mesh.
+              Its scattering order and ordered spherical harmonics must match groupset 0.
+          - angle_aggregation_type: str, default='single'
+              Angle aggregation method to use during sweeping: ``'polar'``, ``'single'``,
+              ``'azimuthal'``, ``'quadrant'``, or ``'octant'``. ``'quadrant'`` (2D) and
               ``'octant'`` (3D) put all directions in the same quadrant or octant in one angle
               set. They require a Cartesian orthogonal mesh and a quadrature in which every
               direction has nonzero ``Omega_x`` and ``Omega_y`` (and, for ``'octant'``,
               ``Omega_z``), so each direction lies strictly inside one quadrant or octant.
-          - inner_linear_method: {'classic_richardson', 'petsc_richardson',
-            'petsc_gmres', 'petsc_fgmres', 'petsc_bicgstab'}, default='petsc_richardson'
-
-              Iterative method used for inner linear solves. ``'petsc_fgmres'`` is flexible
-              GMRES with right preconditioning; it remains exact when the WGDSA/TGDSA
-              preconditioner solves its diffusion system only approximately.
+          - inner_linear_method: str, default='petsc_richardson'
+              Iterative method used for inner linear solves: ``'classic_richardson'``,
+              ``'petsc_richardson'``, ``'petsc_gmres'``, ``'petsc_fgmres'``, or
+              ``'petsc_bicgstab'``. ``'petsc_fgmres'`` is flexible GMRES with right
+              preconditioning. It remains exact when the WGDSA or TGDSA preconditioner solves
+              its diffusion system only approximately.
           - l_abs_tol: float, default=1.0e-6
               Inner linear solver absolute residual tolerance.
           - l_max_its: int, default=200
@@ -1286,7 +1484,9 @@ WrapLBS(py::module& slv)
           - gmres_restart_interval: int, default=30
               GMRES restart interval, if GMRES is used.
           - allow_cycles: bool, default=True
-              Whether cyclic dependencies are allowed in sweeps.
+              Whether cyclic dependencies are allowed in sweeps. AAH and host CBC break them.
+              GPU CBC requires an acyclic cell graph with either setting.
+              Groupsets that share a quadrature object must use the same value.
           - apply_wgdsa: bool, default=False
               Enable within-group DSA for this groupset. After each groupset iteration, one
               diffusion solve corrects the scalar flux of every group of the groupset. The
@@ -1330,19 +1530,19 @@ WrapLBS(py::module& slv)
               number of spatial nodes times the number of groups in the groupset. With
               ``wgdsa_energy_coupling`` or CSDA, the groups are solved one at a time, so the count
               is that of one group.
-          - wgdsa_boundary_closure: {'marshak', 'closure_r', 'dirichlet'}, default='marshak'
+          - wgdsa_boundary_closure: {'closure_r', 'marshak', 'dirichlet'}, default='closure_r'
               Boundary condition of the WGDSA diffusion correction on vacuum, isotropic and
-              arbitrary boundaries. ``marshak`` imposes the natural Marshak condition, a face
-              mass term with coefficient 1/2; ``closure_r`` blends the
-              Marshak form written with the quadrature's partial current (face mass
-              coefficient 2 beta_f, beta_f the quadrature's half-range moment, against the
-              analytic 1/2) on thin boundary cells with the half-range transport form on
-              thick ones, uses beta_f as the floor of the interior penalty, and is faster
-              than ``marshak`` when boundary cells are many mean free paths thick;
-              ``dirichlet`` (OpenSn's original) imposes a zero correction weakly
-              (interior-penalty term). Reflecting boundaries are zero-current, except that on
-              a reflecting boundary that lags its incoming flux, WGDSA imposes the inward
-              partial current of the change of the lagged flux.
+              arbitrary boundaries. ``closure_r`` blends the Marshak form written with the
+              quadrature's partial current (face mass coefficient 2 beta_f, beta_f the
+              quadrature's half-range moment, against the analytic 1/2) on thin boundary
+              cells with the half-range transport form on thick ones, uses beta_f as the
+              floor of the interior penalty, and is faster than ``marshak`` when boundary
+              cells are many mean free paths thick; ``marshak`` imposes the natural Marshak
+              condition, a face mass term with coefficient 1/2; ``dirichlet`` (OpenSn's
+              original) imposes a zero correction weakly (interior-penalty term). Reflecting
+              boundaries are zero-current, except that on a reflecting boundary that lags
+              its incoming flux, WGDSA imposes the inward partial current of the change of
+              the lagged flux.
           - apply_tgdsa: bool, default=False
               Enable two-grid DSA for this groupset. After each groupset iteration (after
               WGDSA), one energy-collapsed diffusion solve corrects the error mode that the
@@ -1367,7 +1567,7 @@ WrapLBS(py::module& slv)
           - tgdsa_direct_solve_threshold: int, default=20000
               Maximum global TGDSA diffusion unknown count for the automatic direct solve, the
               number of spatial nodes.
-          - tgdsa_boundary_closure: {'marshak', 'closure_r', 'dirichlet'}, default='marshak'
+          - tgdsa_boundary_closure: {'closure_r', 'marshak', 'dirichlet'}, default='closure_r'
               Boundary condition of the TGDSA diffusion correction, with the same choices
               and boundaries as ``wgdsa_boundary_closure``.
           - wgdsa_h_perp_convention: {'face_side', 'cell'}, default='face_side'
@@ -1419,8 +1619,13 @@ WrapLBS(py::module& slv)
     options : Dict, default={}
         A block of optional configuration parameters, including:
           - max_mpi_message_size: int, default=4194304
+              The minimum is 1024 bytes, including the OpenSn message header where present.
               Maximum size in bytes of one sweep MPI message. Larger angular-flux transfers
               are split into messages of at most this size.
+              Applies to CPU and GPU AAH sweeps and CPU CBC sweeps.
+              Communicating AAH ranks must use the same limit.
+              Ordinary host CBC messages use the limit of the sending rank.
+              Delayed host CBC chunks use the minimum limit across all ranks.
           - max_mpi_outstanding_sends: int, default=0
               Maximum number of sweep MPI sends that each rank may have posted and not yet
               completed. Further messages wait until earlier ones complete, and an angle set
@@ -1430,8 +1635,8 @@ WrapLBS(py::module& slv)
               transmit queue size when MPI runs out of transmit resources, for example below
               ``FI_CXI_DEFAULT_TX_SIZE`` on Slingshot when MPICH warns about rendezvous message
               resource exhaustion. The solution does not depend on it. 0 means no limit. Must
-              be at least 0. Requires ``sweep_type="AAH"`` and ``use_gpus=False`` when
-              positive.
+              be at least 0. Requires ``use_gpus=False`` when positive. Ordinary and delayed
+              host CBC sends share one limit per rank and groupset.
           - restart_writes_enabled: bool, default=False
               Enable restart dump writes for solvers that support restart output.
           - write_delayed_psi_to_restart: bool, default=True
@@ -1462,24 +1667,26 @@ WrapLBS(py::module& slv)
               ``.restart.h5`` to this stem.
           - write_restart_time_interval: int, default=0
             (must be 0 or >=30)
-          - use_precursors: bool, default=True
+          - use_precursors: bool, default=True if a material is fissionable
             Enable delayed neutrons. With ``False`` every solve (steady-state, k-eigenvalue and
             transient) uses prompt neutrons only, even if the cross sections have delayed-neutron
-            data; a k-eigenvalue solve then gives the prompt eigenvalue. This is treated as user
-            intent and remains active across later ``SetXSMap`` calls, even if the current XS map
+            data; a k-eigenvalue solve then gives the prompt eigenvalue. When it is not given, it
+            is ``True`` exactly when the active cross-section map has a fissionable material, and
+            it is re-evaluated by later ``SetXSMap`` calls. A given value is treated as user intent
+            and remains active across later ``SetXSMap`` calls, even if the current XS map
             temporarily contains no precursor-bearing material. When XS maps are swapped, existing
             precursor concentrations are remapped by cell and precursor-family index; new families
             start at zero and removed families are discarded. If any fissionable material in the
             active map has precursor data and ``use_precursors=True``, all fissionable materials in
             that map must have precursor data. Non-fissionable materials may have zero precursors.
-          - delayed_neutrons: bool, default=True
+          - delayed_neutrons: bool, default=True if a material is fissionable
             Alias of ``use_precursors``. Give at most one of the two names.
           - use_source_moments: bool, default=False
-            Use the problem's source moments as the fixed source instead of its
-            volumetric and point sources. Provide them (e.g. with ``ReadSourceMoments``)
-            after creating the problem and before solving; a solve without them raises
-            ``ValueError``. They are an external source, so the k-eigenvalue solvers
-            reject a problem with this option.
+            Use the problem's source moments in place of volumetric, point and prescribed
+            incident sources. Reflecting boundaries remain active. Provide the moments
+            (e.g. with ``ReadSourceMoments``) after creating the problem and before solving.
+            A solve without them raises ``ValueError``. They are an external source, so the
+            k-eigenvalue solvers reject a problem with this option.
           - save_angular_flux: bool, default=False
             Store angular flux state (`psi`) for transient mode, angular-flux
             field functions, and angular-flux I/O.
@@ -1490,6 +1697,12 @@ WrapLBS(py::module& slv)
             flux in host memory without enabling ``save_angular_flux``. GPU sweeps also copy it to
             the host after every sweep, which makes them roughly 2-5 times slower. Meant for
             debugging and reproducible comparisons.
+            The option covers the sweeps only. With CMFD on several ranks, a SuperLU_DIST
+            coarse solve can still change the last bits. An iterative coarse solver without a
+            factorization does not. Set both its Krylov method and its preconditioner with the
+            ``petsc_options`` of :class:`pyopensn.solver.CMFDAcceleration`, for example
+            ``-cmfd_ksp_type fgmres -cmfd_pc_type asm`` with ``name="cmfd_"``. Setting only the
+            Krylov method keeps the SuperLU_DIST factorization as its preconditioner.
           - adjoint: bool, default=False
           - csda_enabled: bool, default=False
             Enable CSDA charged-particle transport for CEPXS data loaded with
@@ -1500,25 +1713,34 @@ WrapLBS(py::module& slv)
             uses a CSDA diffusion operator in groupsets with charged-particle
             groups. All materials must supply identical per-group energy bounds
             or omit them; at least one material must supply the shared structure.
+          - dsa_void_sigma_tr: float, default=1e-12
+            Transport cross section (1/cm) below which, in magnitude, a group of a material is
+            void for the diffusion acceleration methods (WGDSA, TGDSA, SCDSA, and CMFD). In such
+            groups they use the diffusion coefficient ``V/S`` instead of ``1/(3 sigma_tr)``: the
+            largest, over the connected regions of the material's cells, of a region's volume
+            over the area of its faces that border another material or a non-reflecting
+            boundary. In r-z and 1D spherical geometry the volume and area are those of the
+            revolved region. Regions without such faces, such as a void enclosed by reflecting
+            boundaries, are skipped, and a material with no other region keeps
+            ``1/(3 sigma_tr)``, which is limited to ``1/(3e-12)``. CMFD instead compares the
+            transport cross section of a coarse cell, homogenized over its materials, with the
+            threshold. Below it, CMFD uses the weighted average of the materials' coefficients
+            described above.
+            Otherwise it uses ``1/(3 sigma_tr)`` of the homogenized cross section. SMM rejects
+            a problem with a void group, or a group with a zero transport cross section, in the
+            accelerated groupset. Must be at least 0. With 0 no group is void. The void groups
+            follow the current cross sections, but the regions are found when the problem is built
+            and again whenever it is rebuilt: by ``SetXSMap``, by ``SetBoundaryOptions``, and by a
+            change of mode through ``SetAdjoint``, ``SetForward``, ``SetTimeDependentMode``, or
+            ``SetSteadyStateMode``. Boundary changes matter because faces on reflecting boundaries
+            do not count toward the area. A material that becomes void through
+            ``MultiGroupXS.Scale`` keeps its cross-section coefficient ``1/(3 sigma_tr)``, limited
+            to ``1/(3e-12)``, until the next rebuild. The option changes only the convergence of the
+            iterations, not the converged solution.
           - verbose_inner_iterations: bool, default=True
             Print inner iteration details, including WGS and AGS iterations.
           - verbose_outer_iterations: bool, default=True
             Print outer solver progress, including PI/NLKE iterations and transient steps.
-          - max_ags_iterations: int, optional
-            Maximum across-groupset iterations per transport solve. A value set here is used by
-            every solver. If it is not set, each solver uses its own default: 100 for the
-            steady-state and transient solvers, and 1 in each power iteration of
-            :class:`pyopensn.solver.PowerIterationKEigenSolver`.
-          - ags_tolerance: float, default=1.0e-6
-          - ags_convergence_check: {'pointwise', 'l2'}, default='pointwise'
-          - ags_groupset_order: {'ascending', 'descending', 'auto'}, default='ascending'
-            Order in which the AGS iteration solves the groupsets. ``'ascending'`` solves
-            groupset 0 first, from high to low energy, ``'descending'`` the last groupset first,
-            and ``'auto'`` ascends in forward mode and descends in adjoint mode. The iteration
-            stops after one pass when no groupset receives a source from one solved after it,
-            which downscatter-only cross sections give in ascending order forward and in
-            descending order adjoint. Otherwise the AGS log says why it iterates and what change
-            gives one pass. Use ``'auto'`` for adjoint problems with several groupsets.
           - power_default_kappa: float, default=3.20435e-11
           - field_function_prefix_option: {'prefix', 'solver_name'}, default='prefix'
           - field_function_prefix: str, default=''
@@ -1535,6 +1757,11 @@ WrapLBS(py::module& slv)
             With ``fused_aao_sweep=True``, the number of fused runs (each a batch of angle
             sets on its own GPU stream) that may be in flight at once on each rank. Must be at
             least 1. Ignored unless ``fused_aao_sweep=True``.
+          - sweep_setup_threads: int, default=0
+              Maximum host threads per rank for sweep ordering and FLUDS setup, including
+              rebuilds. Independent work limits the thread count. GPU CBC FLUDS setup is serial.
+              Zero uses the OpenSn thread count (OPENSN_NUM_THREADS, default one).
+              Positive values are capped at that count.
 
         These options are applied at problem creation.
     sweep_type : str, default="AAH"
@@ -1544,7 +1771,8 @@ WrapLBS(py::module& slv)
         If true, the problem starts in time-dependent mode. Otherwise it starts in
         steady-state mode. Requires ``options.save_angular_flux=True`` and
         ``VELOCITY`` or ``INV_VELOCITY`` data in every cross section.
-        Both ``AAH`` and ``CBC`` sweep types support time-dependent mode.
+        Both ``AAH`` and ``CBC`` sweep types support time-dependent mode. With
+        ``use_gpus=True``, time-dependent mode requires ``sweep_type="AAH"``.
     uncollided_flux : str, default=""
         HDF5 file generated by :class:`UncollidedSolver`. For steady-state
         fixed-source calculations, OpenSn uses its moments to construct the
@@ -1567,7 +1795,11 @@ WrapLBS(py::module& slv)
         and its cross sections cannot be replaced.
     use_gpus : bool, default=False
         A flag specifying whether GPU acceleration is used for the sweep. Both
-        ```AAH``` and ```CBC``` sweep types support GPU acceleration.
+        ``AAH`` and ``CBC`` sweep types support GPU acceleration. Time-dependent
+        mode on GPUs requires ``sweep_type="AAH"``. With ``sweep_type="AAH"`` and
+        ``fused_aao_sweep=False``, each rank launches angle sets on a pool of host
+        threads. ``OPENSN_NUM_THREADS``, if set, caps its size. Otherwise the pool
+        has one thread per angle set.
 
     Notes
     -----
@@ -1588,9 +1820,9 @@ WrapLBS(py::module& slv)
     conditions and fixed sources.
 
     Requires ``options.save_angular_flux=True`` at problem creation and ``VELOCITY`` or
-    ``INV_VELOCITY`` data in every cross section. Not supported for adjoint, GPU,
-    curvilinear, or uncollided-flux problems. An unsupported request raises
-    ``ValueError`` before any state changes.
+    ``INV_VELOCITY`` data in every cross section. Not supported for adjoint, curvilinear,
+    or uncollided-flux problems, or for GPU problems with ``sweep_type="CBC"``. An
+    unsupported request raises ``ValueError`` before any state changes.
 
     This is a collective operation and must be called on all ranks.
     )"
@@ -1631,10 +1863,13 @@ WrapLBS(py::module& slv)
         else if (c_key == "boundary_conditions")
         {
           auto boundaries = value.cast<py::list>();
-          for (auto boundary : boundaries)
+          for (std::size_t i = 0; i < boundaries.size(); ++i)
           {
             InputParameters input = DiscreteOrdinatesProblem::GetBoundaryOptionsBlock();
-            input.AssignParameters(pyobj_to_param_block("", boundary.cast<py::dict>()));
+            input.AssignParameters(pyobj_to_param_block("",
+                                                        boundaries[i].cast<py::dict>(),
+                                                        "boundary_conditions[" +
+                                                          std::to_string(i) + "]"));
             boundary_params.push_back(std::move(input));
           }
         }
@@ -1702,8 +1937,10 @@ WrapLBS(py::module& slv)
     {
       const auto& psi = self.GetPsiNewLocal();
       py::list psi_list;
-      for (const auto& vec : psi)
+      for (std::size_t gs = 0; gs < psi.GetNumGroupsets(); ++gs)
       {
+        // Nodal order: node > direction > group.
+        const auto vec = psi.GetNodalVector(gs);
         auto array = py::array_t<double>(static_cast<py::ssize_t>(vec.size()));
         std::copy(vec.begin(), vec.end(), static_cast<double*>(array.mutable_data()));
         psi_list.append(array);
@@ -1740,10 +1977,10 @@ WrapLBS(py::module& slv)
     R"(
     Create field functions for selected angular flux components.
 
-    Note: You must enable angular flux storage (``save_angular_flux=True``) in
-    the problem options. For transient problems this is required. The angular
-    flux is also stored when ``deterministic_sweeps=True``. If neither option
-    is set, the returned field functions will remain zero.
+    For steady-state problems, either ``save_angular_flux=True`` or
+    ``deterministic_sweeps=True`` stores the angular flux. With both options
+    off, the returned field functions contain zeros. Transient problems
+    require ``save_angular_flux=True`` even with deterministic sweeps.
 
     Example
     -------
@@ -1884,6 +2121,8 @@ WrapLBS(py::module& slv)
         vacuum boundary this equals the outgoing current; on a boundary with an incident flux it
         is reduced by the inflow and can be negative; on a reflecting boundary it vanishes at
         convergence. In RZ geometry the surface integral covers the full revolution.
+        After a transient step both partial currents are evaluated at the time of the transport
+        solve. This is the midpoint for Crank-Nicolson and the endpoint for backward Euler and BDF2.
         In adjoint mode the sweep runs along the opposite directions, so the value is the net
         adjoint current entering the domain: the adjoint flux in the directions that enter the
         domain minus that in the directions that leave it, each weighted by
@@ -1894,10 +2133,31 @@ WrapLBS(py::module& slv)
         ``uncollided_outflow_rate`` of :py:meth:`ComputeBalanceTable`, in total over all
         boundaries and groups.
 
+    Notes
+    -----
+    The outgoing current comes from the outflow tallies of the last sweeps. If the last solve stored
+    the angular flux (``save_angular_flux=True``, ``deterministic_sweeps=True``, or time-dependent
+    mode) and nothing has replaced it since, the incoming current is the one those sweeps used, as
+    the solve recorded it, so boundary options set after the solve do not change it. Otherwise, the
+    incoming current is read from the boundaries as they are now. With ``use_source_moments`` the
+    sweeps apply no boundary source, so a boundary that is not reflecting then contributes no
+    incoming current. :py:meth:`ZeroPsi`, :py:meth:`ReadAngularFluxes`, and restart data replace
+    the stored angular flux and discard the record, but the outflow tallies keep the values of the
+    last sweep.
+
+    After a time step with ``theta < 1`` the sweeps solve for the angular flux at
+    :math:`t^{n+\theta}`, so the leakage is at that time, not at the end of the step.
+    Time-dependent mode stores the angular flux, so every completed time step records the incoming
+    angular flux its sweeps used, including that of time-dependent boundary sources.
+
+    Collective. Every rank must call it with the same boundaries.
+
     Raises
     ------
     ValueError
-        If one or more boundary ids are not present on the current mesh.
+        If a boundary name is not valid for the problem, or if a time step failed after its sweeps
+        began to overwrite the stored angular flux, so that it mixes two time levels. A solve that
+        completes ends that state.
     )",
     py::arg("bnd_names")
   );
@@ -1946,24 +2206,26 @@ WrapLBS(py::module& slv)
         generator. There is no separate ``coord_system`` parameter on this class; supplying
         one is rejected as an unknown parameter.
     num_groups : int
-        The total number of energy groups.
+        The number of energy groups to transport. Materials can have more groups, provided that
+        no group beyond ``num_groups`` scatters or produces particles into a transported group.
     groupsets : list of dict
         A list of input parameter blocks, each block provides the iterative properties for a
         groupset. Each dictionary supports:
 
           - groups_from_to: List[int] (required)
               Two-entry list with the first and last group id for the groupset, e.g. ``[0, 3]``.
-          - angular_quadrature: pyopensn.aquad.AngularQuadrature, optional
-              Handle to an angular quadrature.
+          - angular_quadrature: pyopensn.aquad.AngularQuadrature (required)
+              Set an angular quadrature for every groupset. Its dimension must match the mesh.
+              Its scattering order and ordered spherical harmonics must match groupset 0.
           - angle_aggregation_type: {'single', 'azimuthal'}, default='single'
               Angle aggregation method to use during sweeping. Curvilinear problems do not
               support ``'polar'``.
-          - inner_linear_method: {'classic_richardson', 'petsc_richardson',
-            'petsc_gmres', 'petsc_fgmres', 'petsc_bicgstab'}, default='petsc_richardson'
-
-              Iterative method used for inner linear solves. ``'petsc_fgmres'`` is flexible
-              GMRES with right preconditioning; it remains exact when the WGDSA/TGDSA
-              preconditioner solves its diffusion system only approximately.
+          - inner_linear_method: str, default='petsc_richardson'
+              Iterative method used for inner linear solves: ``'classic_richardson'``,
+              ``'petsc_richardson'``, ``'petsc_gmres'``, ``'petsc_fgmres'``, or
+              ``'petsc_bicgstab'``. ``'petsc_fgmres'`` is flexible GMRES with right
+              preconditioning. It remains exact when the WGDSA or TGDSA preconditioner solves
+              its diffusion system only approximately.
           - l_abs_tol: float, default=1.0e-6
               Inner linear solver absolute residual tolerance.
           - l_max_its: int, default=200
@@ -1971,7 +2233,8 @@ WrapLBS(py::module& slv)
           - gmres_restart_interval: int, default=30
               GMRES restart interval, if GMRES is used.
           - allow_cycles: bool, default=True
-              Whether cyclic dependencies are allowed in sweeps.
+              Whether cyclic dependencies are allowed in sweeps. Groupsets that share a
+              quadrature object must use the same value.
           - apply_wgdsa: bool, default=False
               Enable within-group DSA for this groupset. After each groupset iteration, one
               diffusion solve corrects the scalar flux of every group of the groupset. The
@@ -2010,19 +2273,19 @@ WrapLBS(py::module& slv)
               Maximum global WGDSA diffusion unknown count for the automatic direct solve, the
               number of spatial nodes times the number of groups in the groupset, or of one
               group with ``wgdsa_energy_coupling``.
-          - wgdsa_boundary_closure: {'marshak', 'closure_r', 'dirichlet'}, default='marshak'
+          - wgdsa_boundary_closure: {'closure_r', 'marshak', 'dirichlet'}, default='closure_r'
               Boundary condition of the WGDSA diffusion correction on vacuum, isotropic and
-              arbitrary boundaries. ``marshak`` imposes the natural Marshak condition, a face
-              mass term with coefficient 1/2; ``closure_r`` blends the
-              Marshak form written with the quadrature's partial current (face mass
-              coefficient 2 beta_f, beta_f the quadrature's half-range moment, against the
-              analytic 1/2) on thin boundary cells with the half-range transport form on
-              thick ones, uses beta_f as the floor of the interior penalty, and is faster
-              than ``marshak`` when boundary cells are many mean free paths thick;
-              ``dirichlet`` (OpenSn's original) imposes a zero correction weakly
-              (interior-penalty term). Reflecting boundaries are zero-current, except that on
-              a reflecting boundary that lags its incoming flux, WGDSA imposes the inward
-              partial current of the change of the lagged flux.
+              arbitrary boundaries. ``closure_r`` blends the Marshak form written with the
+              quadrature's partial current (face mass coefficient 2 beta_f, beta_f the
+              quadrature's half-range moment, against the analytic 1/2) on thin boundary
+              cells with the half-range transport form on thick ones, uses beta_f as the
+              floor of the interior penalty, and is faster than ``marshak`` when boundary
+              cells are many mean free paths thick; ``marshak`` imposes the natural Marshak
+              condition, a face mass term with coefficient 1/2; ``dirichlet`` (OpenSn's
+              original) imposes a zero correction weakly (interior-penalty term). Reflecting
+              boundaries are zero-current, except that on a reflecting boundary that lags
+              its incoming flux, WGDSA imposes the inward partial current of the change of
+              the lagged flux.
           - apply_tgdsa: bool, default=False
               Enable two-grid DSA for this groupset. After each groupset iteration (after
               WGDSA), one energy-collapsed diffusion solve corrects the error mode that the
@@ -2047,7 +2310,7 @@ WrapLBS(py::module& slv)
           - tgdsa_direct_solve_threshold: int, default=20000
               Maximum global TGDSA diffusion unknown count for the automatic direct solve, the
               number of spatial nodes.
-          - tgdsa_boundary_closure: {'marshak', 'closure_r', 'dirichlet'}, default='marshak'
+          - tgdsa_boundary_closure: {'closure_r', 'marshak', 'dirichlet'}, default='closure_r'
               Boundary condition of the TGDSA diffusion correction, with the same choices
               and boundaries as ``wgdsa_boundary_closure``.
           - wgdsa_h_perp_convention: {'face_side', 'cell'}, default='face_side'
@@ -2099,8 +2362,12 @@ WrapLBS(py::module& slv)
     options : dict, optional
         A block of optional configuration parameters applied at problem creation, including:
           - max_mpi_message_size: int, default=4194304
+              The minimum is 1024 bytes, including the OpenSn message header where present.
               Maximum size in bytes of one sweep MPI message. Larger angular-flux transfers
               are split into messages of at most this size.
+              Communicating AAH ranks must use the same limit.
+              Ordinary host CBC messages use the limit of the sending rank.
+              Delayed host CBC chunks use the minimum limit across all ranks.
           - max_mpi_outstanding_sends: int, default=0
               Maximum number of sweep MPI sends that each rank may have posted and not yet
               completed. Further messages wait until earlier ones complete, and an angle set
@@ -2110,8 +2377,8 @@ WrapLBS(py::module& slv)
               transmit queue size when MPI runs out of transmit resources, for example below
               ``FI_CXI_DEFAULT_TX_SIZE`` on Slingshot when MPICH warns about rendezvous message
               resource exhaustion. The solution does not depend on it. 0 means no limit. Must
-              be at least 0. Requires ``sweep_type="AAH"`` and ``use_gpus=False`` when
-              positive.
+              be at least 0. Requires ``use_gpus=False`` when positive. Ordinary and delayed
+              host CBC sends share one limit per rank and groupset.
           - restart_writes_enabled: bool, default=False
               Enable restart dump writes for solvers that support restart output.
           - write_delayed_psi_to_restart: bool, default=True
@@ -2141,21 +2408,23 @@ WrapLBS(py::module& slv)
               File stem for restart dump writes. OpenSn appends the MPI rank and
               ``.restart.h5`` to this stem.
           - write_restart_time_interval: int, default=0
-          - use_precursors: bool, default=True
+          - use_precursors: bool, default=True if a material is fissionable
             Enable delayed neutrons. With ``False`` every solve uses prompt neutrons only, even if
-            the cross sections have delayed-neutron data. This remains active across later
+            the cross sections have delayed-neutron data. When it is not given, it is ``True``
+            exactly when the active cross-section map has a fissionable material, and later
+            ``SetXSMap`` calls re-evaluate it. A given value remains active across later
             ``SetXSMap`` calls, even if the current map temporarily has no precursor-bearing
             material. When XS maps change, precursor concentrations are remapped by cell and
             precursor-family index; newly introduced families start at zero and removed families
             are discarded.
-          - delayed_neutrons: bool, default=True
+          - delayed_neutrons: bool, default=True if a material is fissionable
             Alias of ``use_precursors``. Give at most one of the two names.
           - use_source_moments: bool, default=False
-            Use the problem's source moments as the fixed source instead of its
-            volumetric and point sources. Provide them (e.g. with ``ReadSourceMoments``)
-            after creating the problem and before solving; a solve without them raises
-            ``ValueError``. They are an external source, so the k-eigenvalue solvers
-            reject a problem with this option.
+            Use the problem's source moments in place of volumetric, point and prescribed
+            incident sources. Reflecting boundaries remain active. Provide the moments
+            (e.g. with ``ReadSourceMoments``) after creating the problem and before solving.
+            A solve without them raises ``ValueError``. They are an external source, so the
+            k-eigenvalue solvers reject a problem with this option.
           - save_angular_flux: bool, default=False
             Store angular flux state (`psi`) for transient mode, angular-flux
             field functions, and angular-flux I/O.
@@ -2164,37 +2433,56 @@ WrapLBS(py::module& slv)
             face outflows are summed from stored angular fluxes in a fixed angle order instead of
             in the order that MPI messages arrive. Stores the angular flux in host memory without
             enabling ``save_angular_flux``. Meant for debugging and reproducible comparisons.
+            The option covers the sweeps only. With CMFD on several ranks, a SuperLU_DIST
+            coarse solve can still change the last bits. An iterative coarse solver without a
+            factorization does not. Set both its Krylov method and its preconditioner with the
+            ``petsc_options`` of :class:`pyopensn.solver.CMFDAcceleration`, for example
+            ``-cmfd_ksp_type fgmres -cmfd_pc_type asm`` with ``name="cmfd_"``. Setting only the
+            Krylov method keeps the SuperLU_DIST factorization as its preconditioner.
           - csda_enabled: bool, default=False
             Enable CSDA charged-particle transport for CEPXS data loaded with
             ``csda_format=True``. CSDA is not supported for this curvilinear
             problem class.
+          - dsa_void_sigma_tr: float, default=1e-12
+            Transport cross section (1/cm) below which, in magnitude, a group of a material is
+            void for the diffusion acceleration methods (WGDSA, TGDSA, SCDSA, and CMFD). In such
+            groups they use the diffusion coefficient ``V/S`` instead of ``1/(3 sigma_tr)``: the
+            largest, over the connected regions of the material's cells, of a region's volume
+            over the area of its faces that border another material or a non-reflecting
+            boundary. In r-z and 1D spherical geometry the volume and area are those of the
+            revolved region. Regions without such faces, such as a void enclosed by reflecting
+            boundaries, are skipped, and a material with no other region keeps
+            ``1/(3 sigma_tr)``, which is limited to ``1/(3e-12)``. CMFD instead compares the
+            transport cross section of a coarse cell, homogenized over its materials, with the
+            threshold. Below it, CMFD uses the weighted average of the materials' coefficients
+            described above.
+            Otherwise it uses ``1/(3 sigma_tr)`` of the homogenized cross section. SMM rejects
+            a problem with a void group, or a group with a zero transport cross section, in the
+            accelerated groupset. Must be at least 0. With 0 no group is void. The void groups
+            follow the current cross sections, but the regions are found when the problem is built
+            and again whenever it is rebuilt: by ``SetXSMap``, by ``SetBoundaryOptions``, and by a
+            change of mode through ``SetAdjoint``, ``SetForward``, ``SetTimeDependentMode``, or
+            ``SetSteadyStateMode``. Boundary changes matter because faces on reflecting boundaries
+            do not count toward the area. A material that becomes void through
+            ``MultiGroupXS.Scale`` keeps its cross-section coefficient ``1/(3 sigma_tr)``, limited
+            to ``1/(3e-12)``, until the next rebuild. The option changes only the convergence of the
+            iterations, not the converged solution.
           - verbose_inner_iterations: bool, default=True
             Print inner iteration details, including WGS and AGS iterations.
           - verbose_outer_iterations: bool, default=True
             Print outer solver progress, including PI/NLKE iterations and transient steps.
-          - max_ags_iterations: int, optional
-            Maximum across-groupset iterations per transport solve. A value set here is used by
-            every solver. If it is not set, each solver uses its own default: 100 for the
-            steady-state and transient solvers, and 1 in each power iteration of
-            :class:`pyopensn.solver.PowerIterationKEigenSolver`.
-          - ags_tolerance: float, default=1.0e-6
-          - ags_convergence_check: {'pointwise', 'l2'}, default='pointwise'
-          - ags_groupset_order: {'ascending', 'descending', 'auto'}, default='ascending'
-            Order in which the AGS iteration solves the groupsets. ``'ascending'`` solves
-            groupset 0 first, from high to low energy, ``'descending'`` the last groupset first,
-            and ``'auto'`` ascends in forward mode and descends in adjoint mode. The iteration
-            stops after one pass when no groupset receives a source from one solved after it,
-            which downscatter-only cross sections give in ascending order forward and in
-            descending order adjoint. Otherwise the AGS log says why it iterates and what change
-            gives one pass. Curvilinear problems support only forward mode, so ``'auto'`` gives
-            ascending order.
           - power_default_kappa: float, default=3.20435e-11
           - field_function_prefix_option: {'prefix', 'solver_name'}, default='prefix'
           - field_function_prefix: str, default=''
+          - sweep_setup_threads: int, default=0
+              Maximum host threads per rank for sweep ordering and FLUDS setup, including
+              rebuilds. Independent work limits the thread count.
+              Zero uses the OpenSn thread count (OPENSN_NUM_THREADS, default one).
+              Positive values are capped at that count.
     sweep_type : str, optional
         The sweep type to use: ``AAH`` (the default) or ``CBC`` in RZ and 1D spherical
-        geometry on the CPU. CBC requires an acyclic spatial sweep graph. Both use the
-        same angular redistribution and boundary treatment. Time-dependent mode is not
+        geometry on the CPU. Both break spatial sweep cycles with ``allow_cycles=True``.
+        Both use the same angular redistribution and boundary treatment. Time-dependent mode is not
         supported for curvilinear problems.
     )"
   );
@@ -2233,17 +2521,65 @@ WrapUncollidedSolver(py::module& slv)
         Output HDF5 file containing uncollided flux moments, mesh and total
         cross-section metadata, and production/removal/outflow balance terms.
     progress_interval : int, default=5
-        Percentage interval for source-point progress reports. Reports include
-        completed source points, elapsed time, and estimated remaining time.
-        Set to zero to disable progress reporting. Valid values are integers in
-        ``[0, 100]``.
+        Percentage interval for progress reports, from 0 to 100. Zero
+        disables reports. Point-source progress counts physical source
+        points. Projection progress counts cells on rank zero for volumetric
+        sources and local cell visits for reflected images. Elapsed and
+        estimated remaining times refer to the reported phase on rank zero.
+    diagnostics_file : str, default=''
+        Name of a second HDF5 file with per-cell results of the conservation
+        correction, written when not empty. For each physical source ``s``, in
+        the order of ``point_sources``, it holds the global ids of the
+        ray-traced cells (``cell ids s``), their scale factors (``alpha s``)
+        and the relative residuals of their balance after the correction
+        (``balance residual s``), both indexed ``[cell * num_groups + group]``
+        in the order of the cell ids, and the relative balance residuals of the
+        swept cells (``bulk cell ids s``, ``bulk balance residual s``). The
+        attributes ``num groups`` and ``num sources`` give the sizes, and
+        ``conservation correction`` is 1 or 0. With
+        ``conservation_correction=False`` on the problem there are no scale
+        factors, and the file holds none of these datasets. With
+        ``hull_tracer_statistics`` and ``ray_tracer='material_hull'`` on the
+        problem, and only then, the attributes
+        ``hull tracer paths``, ``hull tracer segments``,
+        ``hull tracer box tests``, ``hull tracer triangle tests``,
+        ``hull tracer crossings``, ``hull tracer candidate sets``,
+        ``hull tracer candidate box tests``,
+        ``hull tracer candidate triangles``, ``hull tracer search time`` and
+        ``hull tracer collection time`` (seconds) hold the work of the
+        material-hull ray tracer, summed over the ranks and threads. The
+        datasets ``hull tracer cell paths``, ``hull tracer cell segments`` and
+        so on, one for each of these attributes, hold the same numbers for
+        each cell, summed over the sources and their images, in the order of
+        the global cell ids in ``hull tracer cell ids``, which is increasing
+        and does not depend on the partitioning. The table of directions of
+        ``'source_directions'`` is counted in the attributes only.
 
     Notes
     -----
-    :meth:`Initialize` requires exactly one MPI rank. The generated HDF5 file
-    may then be reused by a serial or parallel collided calculation on the
-    same mesh. :meth:`Execute` uses the problem's point sources as they are when
-    it runs, including sources replaced after :meth:`Initialize`.
+    :meth:`Initialize` requires exactly one MPI rank, unless the problem ray
+    traces every cell with the material-hull ray tracer
+    (``method='ray_trace'``, ``ray_tracer='material_hull'``), which runs on
+    any number of ranks. :meth:`Initialize` and :meth:`Execute` are then
+    collective: call both on every rank, in the same order and with the same
+    arguments, not only on rank 0. When HDF5 is built with MPI-IO, every
+    rank writes its own cells into the flux file; otherwise rank 0 writes it,
+    with the data of the other ranks gathered there. Rank 0 writes the
+    diagnostics file. The file stores the cells rank after rank, each with
+    its global id, so the order of its datasets depends on the partitioning
+    but the values of each cell do not, and the file may be reused by a serial
+    or parallel collided calculation on the same mesh. :meth:`Execute` uses the problem's point
+    sources as they are when it runs, including sources replaced after
+    :meth:`Initialize`.
+
+    With the conservation correction, :meth:`Execute` reports, for each
+    point source, the smallest and largest scale factor of the correction,
+    the number of cell-group pairs by the size of the correction, and the
+    largest balance residual left in a cell; with
+    ``conservation_correction=False`` it reports that the correction is off
+    instead. A scale factor far from one marks a cell whose flux the spatial
+    quadratures do not resolve, such as a cell cut by the shadow of a material
+    edge. It ends with the wall time of each phase.
 
     Internal threading in the current uncollided implementation is capped by
     the ``OPENSN_NUM_THREADS`` environment variable and defaults to ``1`` when
@@ -2286,6 +2622,26 @@ WrapSteadyState(py::module& slv)
         Existing discrete ordinates problem instance.
     compute_balance : bool, optional, default=False
         If true, print the balance table after :meth:`Execute` completes.
+    max_ags_iterations : int, optional, default=100
+        Maximum number of across-groupset (AGS) iterations per transport solve. Used only when the
+        problem has more than one groupset or CSDA positron annihilation photons. Must be at
+        least 1.
+    ags_tolerance : float, optional, default=1.0e-6
+        AGS convergence tolerance. It bounds the residual of the coupled system, in the
+        measure of the groupset solves, with the ``'residual'`` check, the relative change with
+        the ``'pointwise'`` check, and the change in the units of the flux with the ``'l2'``
+        check. Must be at least ``1.0e-18``.
+    ags_convergence_check : {'residual', 'pointwise', 'l2'}, optional, default='residual'
+        AGS convergence check. ``'residual'`` measures the largest residual of the iterate that
+        a groupset solve starts from, in the measure of its own convergence test, the same
+        measure that the groupset ``l_abs_tol`` bounds for the PETSc inner methods.
+        ``'pointwise'`` measures the largest change between passes of any flux moment relative
+        to the local flux, and ``'l2'`` the absolute L2 norm of the change of all flux moments.
+    ags_groupset_order : {'ascending', 'descending', 'auto'}, optional, default='ascending'
+        Order in which the AGS iteration solves the groupsets. ``'ascending'`` solves groupset
+        0 first, from high to low energy, ``'descending'`` the last groupset first, and
+        ``'auto'`` ascends in forward mode and descends in adjoint mode. Use ``'auto'`` for
+        adjoint problems with several groupsets.
 
     Notes
     -----
@@ -2294,9 +2650,10 @@ WrapSteadyState(py::module& slv)
     ``options={'restart_writes_enabled': True, ...}``, a restart dump is written
     after :meth:`Execute` completes.
 
-    Restart files are rank-layout specific. A restart written with ``N`` MPI
-    ranks must be read with the same rank count and a compatible problem
-    definition.
+    Current steady-state restarts can be read with a different MPI rank count or
+    mesh partition if every rank can read all the files. The mesh, discretization,
+    groups, moments, and adjoint mode must be compatible. Legacy rank-local restart
+    files require the original rank count and partition.
     )"
   );
   steady_state_solver.def(
@@ -2317,8 +2674,10 @@ WrapSteadyState(py::module& slv)
     R"(
     Return True if the transport solve of the last :meth:`Execute` converged.
 
-    With more than one groupset this is the across-groupset iteration, otherwise the
-    within-group solve of the single groupset. Returns False if the iteration limit was
+    With more than one groupset, or with one groupset and CSDA positron annihilation, this is
+    the across-groupset iteration, otherwise the within-group solve of the single groupset. The
+    first pass of a problem with annihilation never converges its lagged annihilation source, so
+    with ``max_ags_iterations = 1`` this returns False. Returns False if the iteration limit was
     reached or the solve failed, if the solve applied no convergence test (a single sweep,
     ``petsc_richardson`` with ``l_max_its = 1``), and before the first :meth:`Execute`.
     )"
@@ -2339,8 +2698,13 @@ WrapSteadyState(py::module& slv)
         Dictionary with the following entries:
 
         - ``absorption_rate``:
-          Global absorption rate, approximately ``integral sigma_a * phi dV`` summed over
-          groups and the full domain.
+          Global integral of ``sigma_a * phi`` summed over groups. In adjoint mode,
+          ``phi`` is the adjoint flux and the coefficient of group ``g`` is
+          ``sigma_t[g]`` minus the forward P0 scattering into ``g`` from all groups.
+        - ``inactive_transfer_rate``:
+          Present when a material has more groups than the problem transports.
+          Signed rate of P0 scattering from simulated groups to omitted groups,
+          using the transfer matrix of the solve.
         - ``production_rate``:
           Global volumetric production/source rate used by the solver,
           approximately ``integral Q dV`` summed over groups and the full domain.
@@ -2349,6 +2713,13 @@ WrapSteadyState(py::module& slv)
           angular flux on boundaries. On reflecting boundaries the outgoing partial
           current is counted as the incoming one, so reflecting faces add equal
           amounts to ``inflow_rate`` and ``outflow_rate`` and cancel in ``balance``.
+          The incoming angular flux and the boundary types are those the last solve
+          recorded, when it stored the angular flux and nothing has replaced it
+          since. :py:meth:`DiscreteOrdinatesProblem.ZeroPsi`,
+          :py:meth:`LBSProblem.ReadAngularFluxes`, and restart data replace the
+          stored angular flux and discard the record. Without a record
+          the boundaries are read as they are now, and with ``use_source_moments`` a
+          boundary that is not reflecting adds nothing, as in the sweeps.
         - ``outflow_rate``:
           Global outgoing boundary contribution accumulated from face outflow
           tallies, including reflecting boundaries (see ``inflow_rate``).
@@ -2358,7 +2729,8 @@ WrapSteadyState(py::module& slv)
           :py:meth:`ComputeLeakage` does not.
         - ``balance``:
           Rate balance,
-          ``production_rate + inflow_rate - absorption_rate - outflow_rate``.
+          ``production_rate + inflow_rate - absorption_rate - outflow_rate``
+          less ``inactive_transfer_rate`` when present.
           Omitted when CSDA is enabled, because it does not include CSDA
           particle deposition; use ``csda_particle_balance`` instead.
         - ``csda_particle_deposition_rate``:
@@ -2426,12 +2798,28 @@ WrapTransient(py::module& slv)
     pyopensn.solver.DiscreteOrdinatesProblem : DiscreteOrdinatesProblem
         Existing discrete ordinates problem instance.
     dt : float, optional, default=2.0e-3
-        Time step size used during the simulation.
+        Finite time step size used during the simulation.
     stop_time : float, optional, default=0.1
-        Absolute end time of the transient, not a duration. A solver that starts after
+        Finite absolute end time of the transient, not a duration. A solver that starts after
         another one on the same problem continues from that problem's time.
     theta : float, optional, default=0.5
-        Time differencing scheme parameter.
+        Theta of the theta scheme: 1 for backward Euler, 0.5 for Crank-Nicolson. Only for
+        ``time_scheme="theta"``.
+    time_scheme : str, optional, default="theta"
+        Time discretization. Allowed values: theta, bdf2. "theta" is the theta scheme.
+        "bdf2" is the second-order backward differentiation formula with variable steps. It
+        is L-stable, so it damps the fast modes that Crank-Nicolson leaves oscillating at
+        large time steps. Its first step after :meth:`Initialize` is a backward-Euler step,
+        except after reading BDF2 restart data, which holds the previous time level.
+        Each later step must grow by less than a factor of :math:`1 + \sqrt{2}`, the limit of
+        stability. In :meth:`Advance`, a step that grows by this factor or more raises an
+        error. :meth:`Execute` limits each step to twice the previous one, so after a shorter
+        step the steps double until they reach ``dt``. A step that raises an error during or
+        after its transport solve drops the history, so the next step is a backward-Euler
+        step. If the error marked the angular flux as mixed, the problem first needs the
+        recovery that :meth:`Advance` describes. A step rejected before its solve, such as a
+        step that grows too much, keeps the history. BDF2 stores one more
+        level of the angular flux, scalar flux, and precursors than the theta scheme.
     initial_state : str, optional, default="existing"
         Initial state for the transient solve. Allowed values: existing, zero.
         "existing" continues from the problem's current solution and time. "zero"
@@ -2443,11 +2831,39 @@ WrapTransient(py::module& slv)
     compute_balance : bool, optional, default=False
         If true, print the timestep balance table (the one :meth:`ComputeBalanceTable`
         returns) after every timestep, whether taken by :meth:`Execute` or :meth:`Advance`.
+    max_ags_iterations : int, optional, default=100
+        Maximum number of across-groupset (AGS) iterations per time step. Used only when the
+        problem has more than one groupset. Must be at least 1.
+    ags_tolerance : float, optional, default=1.0e-6
+        AGS convergence tolerance. It bounds the residual of the coupled system, in the
+        measure of the groupset solves, with the ``'residual'`` check, the relative change with
+        the ``'pointwise'`` check, and the change in the units of the flux with the ``'l2'``
+        check. Must be at least ``1.0e-18``.
+    ags_convergence_check : {'residual', 'pointwise', 'l2'}, optional, default='residual'
+        AGS convergence check. ``'residual'`` measures the largest residual of the iterate that
+        a groupset solve starts from, in the measure of its own convergence test, the same
+        measure that the groupset ``l_abs_tol`` bounds for the PETSc inner methods.
+        ``'pointwise'`` measures the largest change between passes of any flux moment relative
+        to the local flux, and ``'l2'`` the absolute L2 norm of the change of all flux moments.
+    ags_groupset_order : {'ascending', 'descending', 'auto'}, optional, default='ascending'
+        Order in which the AGS iteration solves the groupsets. ``'ascending'`` solves groupset
+        0 first, from high to low energy, ``'descending'`` the last groupset first, and
+        ``'auto'`` ascends in forward mode and descends in adjoint mode. Time-dependent
+        problems cannot be adjoint, so ``'auto'`` ascends here.
 
     Notes
     -----
     The associated problem must have ``save_angular_flux=True`` enabled. This
     is required for transient problems.
+
+    A BDF2 solver keeps the state of the previous step. Between :meth:`Initialize` and its
+    steps, only this solver may change the problem's state. After another solver or the user
+    changes it, the transient must start again from the changed state with a backward-Euler
+    step. :meth:`Initialize` does this only with ``initial_state="existing"`` and without
+    ``read_restart_path``. With ``initial_state="zero"``, construct a new solver with
+    ``initial_state="existing"`` instead. With ``read_restart_path``, every :meth:`Initialize`
+    reads the restart data again, so do not change the state of such a problem between BDF2
+    steps.
 
     If the problem was constructed with ``options={'read_restart_path': ...}``,
     restart data is read during :meth:`Initialize`. If it was constructed with
@@ -2468,9 +2884,20 @@ WrapTransient(py::module& slv)
     angular flux state in the restart file; if the problem has delayed sweep
     angular state, including partitioned parallel, reflected-boundary, or
     cyclic-sweep cases, continuation also requires delayed sweep angular-flux
-    buffers in the restart. Restart files are rank-layout specific: use the same MPI rank
-    count and compatible problem definition when reading files written by a
-    previous run.
+    buffers in the restart. Full transient restarts and legacy rank-local restarts
+    require the original MPI rank count and partition. When a current steady-state
+    restart supplies the initial condition, the rank count or partition may change
+    if every rank can read all the files and the problem definition is compatible.
+    With a changed rank count or partition, the reader does not load the saved angular
+    flux or the delayed angular flux, and the transient reconstructs its angular state
+    from the loaded flux moments. Keep the original rank count and partition to reuse
+    the saved angular state when ``save_angular_flux`` is enabled.
+
+    Restart data written by a BDF2 solver includes the state of the previous step, so the
+    resumed transient continues with BDF2 steps. If a final post-advance callback changed the
+    size of the precursor array, the restart omits that state and the resumed transient starts
+    with a backward-Euler step.
+    A solver whose ``time_scheme`` differs from the one that wrote the restart data rejects it.
     )"
   );
   transient_solver.def(
@@ -2482,7 +2909,7 @@ WrapTransient(py::module& slv)
     Parameters
     ----------
     dt : float
-        New timestep size.
+        Finite positive timestep size.
     )");
   transient_solver.def(
     "SetTheta",
@@ -2493,7 +2920,12 @@ WrapTransient(py::module& slv)
     Parameters
     ----------
     theta : float
-        Theta value between 1.0e-16 and 1.
+        Finite theta value greater than zero and at most one.
+
+    Raises
+    ------
+    ValueError
+        If the solver uses ``time_scheme="bdf2"``.
     )");
   transient_solver.def(
     "Advance",
@@ -2505,6 +2937,22 @@ WrapTransient(py::module& slv)
     -----
     You must call :meth:`Initialize` before calling :meth:`Advance` or
     :meth:`Execute`.
+
+    An error raised before the step completes restores the time, the scalar flux, and
+    the precursors. If the error comes from one of the sweeps that end the step, which
+    overwrite the stored angular flux one groupset at a time, or from the work after
+    them, the angular flux cannot be restored and the problem marks it as mixed. Every
+    transient solver on the problem then raises ``RuntimeError`` from :meth:`Advance`
+    and :meth:`Execute`, and the problem writes no restart data, until the angular
+    flux is replaced: by :meth:`Initialize` with ``initial_state="zero"`` or restart
+    data, or by a completed solve. The ranks agree, so a step that failed on some ranks
+    only makes every rank raise.
+
+    With ``compute_balance=True``, the balance table is computed after the step
+    completes, when the time and the step count have advanced. An error from it does
+    not undo the step, and calling :meth:`Advance` again takes the next step.
+
+    This is a collective operation and must be called on all ranks.
     )");
   transient_solver.def(
     "SetPreAdvanceCallback",
@@ -2567,6 +3015,10 @@ WrapTransient(py::module& slv)
         - ``absorption_rate``:
           Global absorption rate, approximately ``integral sigma_a * phi dV`` summed over
           groups and the full domain.
+        - ``inactive_transfer_rate``:
+          Present when a material has more groups than the problem transports.
+          Signed rate of P0 scattering from simulated groups to omitted groups,
+          using the transfer matrix of the solve.
         - ``production_rate``:
           Global volumetric production/source rate used by the solver,
           approximately ``integral Q dV`` summed over groups and the full domain.
@@ -2575,6 +3027,13 @@ WrapTransient(py::module& slv)
           angular flux on boundaries. On reflecting boundaries the outgoing partial
           current is counted as the incoming one, so reflecting faces add equal
           amounts to ``inflow_rate`` and ``outflow_rate`` and cancel in ``balance``.
+          The incoming angular flux and the boundary types are those the last solve
+          recorded, when it stored the angular flux and nothing has replaced it
+          since. :py:meth:`DiscreteOrdinatesProblem.ZeroPsi`,
+          :py:meth:`LBSProblem.ReadAngularFluxes`, and restart data replace the
+          stored angular flux and discard the record. Without a record
+          the boundaries are read as they are now, and with ``use_source_moments`` a
+          boundary that is not reflecting adds nothing, as in the sweeps.
         - ``outflow_rate``:
           Global outgoing boundary contribution accumulated from face outflow
           tallies, including reflecting boundaries (see ``inflow_rate``).
@@ -2584,7 +3043,8 @@ WrapTransient(py::module& slv)
           :py:meth:`ComputeLeakage` does not.
         - ``balance``:
           Rate balance,
-          ``production_rate + inflow_rate - absorption_rate - outflow_rate``.
+          ``production_rate + inflow_rate - absorption_rate - outflow_rate``
+          less ``inactive_transfer_rate`` when present.
         - ``initial_inventory``:
           Total particle inventory at the start of the timestep, computed as
           ``integral (1 / v_g) * phi_old dV`` summed over groups and the full domain.
@@ -2593,7 +3053,10 @@ WrapTransient(py::module& slv)
           ``integral (1 / v_g) * phi_new dV`` summed over groups and the full domain.
         - ``predicted_inventory_change``:
           Inventory change predicted by the current timestep balance, computed as
-          ``dt * balance``.
+          ``dt * balance``. For ``time_scheme="bdf2"`` it is
+          :math:`\theta_n \Delta t\,` ``balance`` :math:`+ w (N^n - N^{n-1})`, with
+          :math:`\theta_n` and :math:`w` the BDF2 coefficients of the step and :math:`N^n`
+          and :math:`N^{n-1}` the inventories at the start of this step and of the previous one.
         - ``actual_inventory_change``:
           Measured change in total particle inventory over the timestep, computed as
           ``final_inventory - initial_inventory``.
@@ -2606,8 +3069,17 @@ WrapTransient(py::module& slv)
     -----
     This solver applies no extra normalization to the balance table.
 
-    The transient inventory terms currently use the end-of-step rate balance to
-    estimate the timestep inventory change.
+    For a completed timestep with ``time_scheme="theta"``, the rates use the
+    theta-stage flux and the sources and boundaries at the start time plus
+    theta times the timestep. The predicted inventory change is the timestep
+    multiplied by this stage rate balance.
+
+    With ``time_scheme="bdf2"``, the rates use the flux, sources, and
+    boundaries at the end of the step. The predicted inventory change is
+    :math:`\theta_n \Delta t` times this rate balance plus the history term
+    :math:`w (N^n - N^{n-1})`, as described for ``predicted_inventory_change``.
+
+    In both schemes, the actual change uses the start and end states.
     )"
   );
   slv.attr("BackwardEuler") = 1.0;
@@ -2629,6 +3101,13 @@ WrapNLKEigen(py::module& slv)
     Non-linear k-eigenvalue solver.
 
     Wrapper of :cpp:class:`opensn::NonLinearKEigenSolver`.
+
+    With ``read_restart_path`` set, ``Initialize`` reads the restart, and the next ``Execute``
+    starts from its flux and eigenvalue. The eigenvalue must be finite and positive. A reset of
+    the problem's flux before that ``Execute``, such as ``SetAdjoint``, discards the restart.
+    With ``restart_writes_enabled=True``, ``Execute``
+    writes a restart when the nonlinear solve ends. These restarts are compatible with
+    ``PowerIterationKEigenSolver``.
 
     Supports one or more groupsets when the groupsets run without WGDSA/TGDSA.
     If WGDSA or TGDSA is enabled on any groupset, the nonlinear k-eigen solve
@@ -2684,6 +3163,25 @@ WrapNLKEigen(py::module& slv)
     compute_balance: bool, default=False
         If true, print the balance table, with production scaled by ``1/k_eff``, after
         :meth:`Execute` completes.
+    max_ags_iterations: int, default=100
+        Maximum number of across-groupset (AGS) iterations per initial power iteration. Used
+        only when the problem has more than one groupset. Must be at least 1.
+    ags_tolerance: float, default=1.0e-6
+        AGS convergence tolerance. It bounds the residual of the coupled system, in the
+        measure of the groupset solves, with the ``'residual'`` check, the relative change with
+        the ``'pointwise'`` check, and the change in the units of the flux with the ``'l2'``
+        check. Must be at least ``1.0e-18``.
+    ags_convergence_check: {'residual', 'pointwise', 'l2'}, default='residual'
+        AGS convergence check. ``'residual'`` measures the largest residual of the iterate that
+        a groupset solve starts from, in the measure of its own convergence test, the same
+        measure that the groupset ``l_abs_tol`` bounds for the PETSc inner methods.
+        ``'pointwise'`` measures the largest change between passes of any flux moment relative
+        to the local flux, and ``'l2'`` the absolute L2 norm of the change of all flux moments.
+    ags_groupset_order: {'ascending', 'descending', 'auto'}, default='ascending'
+        Order in which the AGS iteration solves the groupsets. ``'ascending'`` solves groupset
+        0 first, from high to low energy, ``'descending'`` the last groupset first, and
+        ``'auto'`` ascends in forward mode and descends in adjoint mode. Use ``'auto'`` for
+        adjoint problems with several groupsets.
 
     Notes
     -----
@@ -2720,7 +3218,12 @@ WrapNLKEigen(py::module& slv)
     Return True if the nonlinear solve of the last :meth:`Execute` converged.
 
     Returns False if the nonlinear solver stopped on its iteration limit or another
-    divergence reason, and before the first :meth:`Execute`.
+    divergence reason, and before the first :meth:`Execute`. Also returns False, with a warning,
+    if more than 0.1% of the fission production has the opposite sign of the rest: Newton's
+    method can converge to a higher mode, and the fundamental mode has one sign everywhere. The
+    check is a diagnostic. It detects higher modes whose importance varies by less than a factor
+    of 999 over the fissile cells, and it also fires for a fundamental mode whose discontinuous
+    discretization is negative in optically thick cells. The user guide explains how to decide.
     )"
   );
   non_linear_k_eigen_solver.def(
@@ -2739,8 +3242,13 @@ WrapNLKEigen(py::module& slv)
         Dictionary with the following entries:
 
         - ``absorption_rate``:
-          Global absorption rate, approximately ``integral sigma_a * phi dV`` summed over
-          groups and the full domain.
+          Global integral of ``sigma_a * phi`` summed over groups. In adjoint mode,
+          ``phi`` is the adjoint flux and the coefficient of group ``g`` is
+          ``sigma_t[g]`` minus the forward P0 scattering into ``g`` from all groups.
+        - ``inactive_transfer_rate``:
+          Present when a material has more groups than the problem transports.
+          Signed rate of P0 scattering from simulated groups to omitted groups,
+          using the transfer matrix of the solve.
         - ``production_rate``:
           Global volumetric production/source rate used by the solver,
           approximately ``integral Q dV`` summed over groups and the full domain.
@@ -2749,6 +3257,13 @@ WrapNLKEigen(py::module& slv)
           angular flux on boundaries. On reflecting boundaries the outgoing partial
           current is counted as the incoming one, so reflecting faces add equal
           amounts to ``inflow_rate`` and ``outflow_rate`` and cancel in ``balance``.
+          The incoming angular flux and the boundary types are those the last solve
+          recorded, when it stored the angular flux and nothing has replaced it
+          since. :py:meth:`DiscreteOrdinatesProblem.ZeroPsi`,
+          :py:meth:`LBSProblem.ReadAngularFluxes`, and restart data replace the
+          stored angular flux and discard the record. Without a record
+          the boundaries are read as they are now, and with ``use_source_moments`` a
+          boundary that is not reflecting adds nothing, as in the sweeps.
         - ``outflow_rate``:
           Global outgoing boundary contribution accumulated from face outflow
           tallies, including reflecting boundaries (see ``inflow_rate``).
@@ -2758,7 +3273,8 @@ WrapNLKEigen(py::module& slv)
           :py:meth:`ComputeLeakage` does not.
         - ``balance``:
           Rate balance,
-          ``production_rate + inflow_rate - absorption_rate - outflow_rate``.
+          ``production_rate + inflow_rate - absorption_rate - outflow_rate``
+          less ``inactive_transfer_rate`` when present.
 
     Notes
     -----
@@ -2787,6 +3303,14 @@ WrapPIteration(py::module& slv)
     The eigenvector is returned with an arbitrary scale that depends on the solver, the
     acceleration method, and the starting flux. Normalize absolute quantities (power, reaction
     rates, leakage, balance rates) explicitly, e.g. with ``power_normalization_target``.
+
+    A power iteration stops without converging if a sweep produces non-finite flux moments or
+    the updated k is not positive and finite. It logs an error, keeps the
+    flux, the lagged angular fluxes and k of the previous power iteration, and returns normally,
+    so :meth:`IsConverged` reports the failure. The failed update overwrote an angular flux saved
+    with ``save_angular_flux``, so it is set to zero, which means that none is stored. It has no
+    record of a completed solve, so :meth:`WriteSurfaceAngularFluxes` raises, and a transient
+    started from this state rebuilds the angular flux from the scalar flux.
     )"
   );
   pi_k_eigen_solver.def(
@@ -2826,27 +3350,55 @@ WrapPIteration(py::module& slv)
         in addition to the ``k_tol`` test, because k can settle while the flux shape still
         changes. It needs a positive, finite fission production: a starting flux without one,
         such as a zero flux with ``reset_phi0=False``, raises an error when
-        :meth:`Execute` starts. ``0`` disables it.
+        :meth:`Execute` starts. ``0`` disables the test.
+    flux_tol: float, default = 1.0e-6
+        Tolerance on the estimated error of the flux, used only with CMFD acceleration. The
+        relative L2 change of all flux moments, each iterate divided by its total fission
+        production, must be below ``flux_tol * (1 - rho)``, with ``rho`` as for ``k_tol``. With
+        one sweep per update, a change can take several updates to reach a fissile group, which
+        k and the fission sources do not see until it does. The norm is global and dominated by
+        the largest fluxes, so it does not bound the flux of a group or region whose flux is
+        small. ``0`` disables the test.
     sweeps_per_update: int, default = 0
         Maximum number of within-group iterations of each groupset in each across-groupset (AGS)
-        pass of a power iteration. A power iteration makes one AGS pass unless
-        ``max_ags_iterations`` is set. The number of sweeps depends on the within-group method:
+        pass of a power iteration. A power iteration makes up to ``max_ags_iterations`` AGS
+        passes, one by default. The number of sweeps depends on the within-group method:
         an iteration is one sweep with ``classic_richardson``, and the PETSc methods make
         additional sweeps, for the right-hand side and to rebuild the angular flux. ``0``
-        selects 1, or the deprecated ``update_wgs_max_its`` of
-        :class:`pyopensn.solver.CMFDAcceleration` when that is given. Use 2: it changes the total
-        sweeps little and can make the power iteration converge where one iteration oscillates. Applies only with
-        :class:`pyopensn.solver.CMFDAcceleration`; other acceleration methods reject it.
+        selects 1. One iteration gives the fewest total sweeps. More iterations reduce the number
+        of CMFD corrections but not the number of sweeps. Use more than one when a coarse solve
+        costs about as much as a sweep, or when the power iteration oscillates with one. Applies
+        only with :class:`pyopensn.solver.CMFDAcceleration`; other acceleration methods reject it.
     reset_phi0: bool, default=True
         If true, reinitializes scalar fluxes to 1.0.
     compute_balance: bool, default=False
         If true, print the balance table, with production scaled by ``1/k_eff``, after
         :meth:`Execute` completes.
+    max_ags_iterations: int, default=1
+        Maximum number of across-groupset (AGS) iterations per power iteration. Used only when
+        the problem has more than one groupset. Must be at least 1.
+    ags_tolerance: float, default=1.0e-6
+        AGS convergence tolerance. It bounds the residual of the coupled system, in the
+        measure of the groupset solves, with the ``'residual'`` check, the relative change with
+        the ``'pointwise'`` check, and the change in the units of the flux with the ``'l2'``
+        check. Must be at least ``1.0e-18``.
+    ags_convergence_check: {'residual', 'pointwise', 'l2'}, default='residual'
+        AGS convergence check. ``'residual'`` measures the largest residual of the iterate that
+        a groupset solve starts from, in the measure of its own convergence test, the same
+        measure that the groupset ``l_abs_tol`` bounds for the PETSc inner methods.
+        ``'pointwise'`` measures the largest change between passes of any flux moment relative
+        to the local flux, and ``'l2'`` the absolute L2 norm of the change of all flux moments.
+    ags_groupset_order: {'ascending', 'descending', 'auto'}, default='ascending'
+        Order in which the AGS iteration solves the groupsets. ``'ascending'`` solves groupset
+        0 first, from high to low energy, ``'descending'`` the last groupset first, and
+        ``'auto'`` ascends in forward mode and descends in adjoint mode. Use ``'auto'`` for
+        adjoint problems with several groupsets.
 
     Notes
     -----
-    With more than one groupset, each power iteration makes one across-groupset pass unless the
-    problem sets ``max_ags_iterations``.
+    With more than one groupset, each power iteration makes up to ``max_ags_iterations``
+    across-groupset passes, one by default. The fission source is lagged anyway, so the power
+    iteration converges the coupling between groupsets together with the fission source.
 
     If the problem was constructed with ``options={'read_restart_path': ...}``,
     restart data is read during :meth:`Initialize`. If it was constructed with
@@ -2883,9 +3435,54 @@ WrapPIteration(py::module& slv)
     Return True if the last :meth:`Execute` met the convergence criteria.
 
     Convergence requires the k-eigenvalue test on ``k_tol`` and, unless ``fission_source_tol``
-    is ``0``, the fission-source test on ``fission_source_tol`` to pass and, when an acceleration method is attached, its own
-    convergence check (CMFD requires that the last correction was not skipped) to pass. Returns
-    False if ``max_iters`` was reached first.
+    is ``0``, the fission-source test on ``fission_source_tol`` to pass and, when an acceleration
+    method is attached, its own convergence check to pass. CMFD also requires the flux test on
+    ``flux_tol``, unless it is ``0``, and three consecutive applied or three consecutive skipped
+    corrections. Returns False if ``max_iters`` was reached first.
+
+    With acceleration, one power iteration without acceleration, with as many sweeps as an
+    accelerated update and counted in :meth:`GetNumPowerIterations` and against ``max_iters``,
+    must then change ``k_eff`` and the fission source by at most twice ``k_tol`` and
+    ``fission_source_tol``. The limits are never below round-off, the ``k_eff`` limit is at least
+    ``2e-12``, and with ``fission_source_tol=0`` the fission source is not compared. For CMFD,
+    the normalized flux change must also be within twice ``flux_tol`` or round-off, unless
+    ``flux_tol`` is ``0``. A larger
+    change shows that the accelerated iterate is not a fixed point of the power iteration to the
+    tolerances. The iteration then continues from the result of the check, with the tolerances of
+    its convergence test divided by the ratio of the change to its limit. The limits of later
+    checks keep the configured tolerances. It stops without convergence if a check fails while
+    those tolerances are already at round-off, because the accelerated iteration then converges
+    to a state that is not a fixed point of the power iteration. The check is a fixed-point test,
+    not a bound on the error in either direction: a change of ``k_eff`` can come from a shape
+    error while ``k_eff`` is exact, and at a dominance ratio near one, one power iteration changes
+    a large shape error only slightly.
+
+    Finally, an accelerated solve, or one that started from a fission source of both signs, must
+    have a fission production of one sign in every cell, apart from 0.1% of the total, otherwise
+    the solution is a higher mode or a fundamental mode whose discretization does not preserve
+    positivity. A failed check warns and returns False. This check is a diagnostic, and the user
+    guide explains how to decide which case applies. An unaccelerated solve from a one-signed
+    start is not checked: with a discretization that preserves positivity it cannot converge to a
+    higher mode, and with one that does not, the check would report its fundamental mode as a
+    higher mode.
+    )"
+  );
+  pi_k_eigen_solver.def(
+    "GetConvergenceRate",
+    &PowerIterationKEigenSolver::GetConvergenceRate,
+    R"(
+    Return the convergence rate estimated in the last power iteration of :meth:`Execute`, from
+    the change of the production-normalized flux between iterations.
+
+    The errors of ``k_eff`` and of the fission source are about their last changes divided by
+    ``1 - rate``, which :meth:`Execute` reports. Without acceleration, and with inner solves that
+    converge in every power iteration, the rate estimates the dominance ratio ``k_2 / k_1``.
+    With fewer inner iterations it also includes the convergence of the scattering source, and
+    with acceleration it is the rate of the accelerated iteration. The value is that of the last
+    :meth:`Execute` that returned: one that raises, in validation or in the solve, does not change
+    it. Returns NaN before the first :meth:`Execute` returns, and when that call measured no rate,
+    which the log reports as unavailable: a rate needs two changes of the same iteration map,
+    which an update that broke down first or a failed check in the last iteration leaves out.
     )"
   );
   pi_k_eigen_solver.def(
@@ -2912,8 +3509,13 @@ WrapPIteration(py::module& slv)
         Dictionary with the following entries:
 
         - ``absorption_rate``:
-          Global absorption rate, approximately ``integral sigma_a * phi dV`` summed over
-          groups and the full domain.
+          Global integral of ``sigma_a * phi`` summed over groups. In adjoint mode,
+          ``phi`` is the adjoint flux and the coefficient of group ``g`` is
+          ``sigma_t[g]`` minus the forward P0 scattering into ``g`` from all groups.
+        - ``inactive_transfer_rate``:
+          Present when a material has more groups than the problem transports.
+          Signed rate of P0 scattering from simulated groups to omitted groups,
+          using the transfer matrix of the solve.
         - ``production_rate``:
           Global volumetric production/source rate used by the solver,
           approximately ``integral Q dV`` summed over groups and the full domain.
@@ -2922,6 +3524,13 @@ WrapPIteration(py::module& slv)
           angular flux on boundaries. On reflecting boundaries the outgoing partial
           current is counted as the incoming one, so reflecting faces add equal
           amounts to ``inflow_rate`` and ``outflow_rate`` and cancel in ``balance``.
+          The incoming angular flux and the boundary types are those the last solve
+          recorded, when it stored the angular flux and nothing has replaced it
+          since. :py:meth:`DiscreteOrdinatesProblem.ZeroPsi`,
+          :py:meth:`LBSProblem.ReadAngularFluxes`, and restart data replace the
+          stored angular flux and discard the record. Without a record
+          the boundaries are read as they are now, and with ``use_source_moments`` a
+          boundary that is not reflecting adds nothing, as in the sweeps.
         - ``outflow_rate``:
           Global outgoing boundary contribution accumulated from face outflow
           tallies, including reflecting boundaries (see ``inflow_rate``).
@@ -2931,7 +3540,8 @@ WrapPIteration(py::module& slv)
           :py:meth:`ComputeLeakage` does not.
         - ``balance``:
           Rate balance,
-          ``production_rate + inflow_rate - absorption_rate - outflow_rate``.
+          ``production_rate + inflow_rate - absorption_rate - outflow_rate``
+          less ``inactive_transfer_rate`` when present.
 
     Notes
     -----
@@ -2969,11 +3579,13 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
 
     Wrapper of :cpp:class:`opensn::SCDSAAcceleration`.
 
-    Requires a single groupset and, with the AAH sweep, ``l_max_its`` greater than one.
+    Requires a single groupset. With AAH, this accelerator rejects ``l_max_its=1``.
+    With CBC, it rejects ``l_max_its=1`` if any rank delays angular flux
+    at a cycle cut or a reflecting boundary.
     ``sdm='pwlc'`` is not supported in 1D spherical geometry. The owning solver checks these
-    requirements in ``Initialize()``. With ``l_max_its`` greater than one, each power iteration
-    performs one sweep after the groupset solve to form the scalar-flux change, i.e. one sweep more
-    than ``l_max_its``.
+    requirements collectively in ``Initialize()`` and raises ``ValueError`` on every rank
+    if the configuration is invalid. With ``l_max_its`` greater than one, each power iteration
+    performs one additional sweep after the groupset solve to form the scalar-flux change.
     )"
   );
   scdsa_acceleration.def(
@@ -2994,13 +3606,13 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
         Residual tolerance of the diffusion solves, relative to the norm of their right-hand
         side (the name is historical).
     max_iters: int, default=100
-        Maximum allowable iterations.
+        Maximum allowable iterations of the diffusion solves. Must be at least 1.
     verbose: bool, default=False
         If true, enables verbose output.
     petsc_options: str, default="ssss"
         Additional PETSc options.
     pi_max_its: int, default=50
-        Maximum allowable iterations for inner power iterations.
+        Maximum allowable iterations for inner power iterations. Must be at least 1.
     pi_k_tol: float, default=1.0e-10
         k-eigenvalue tolerance for the inner power iterations.
     sdm: str, default="pwld"
@@ -3022,8 +3634,16 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
 
     Requires a single groupset, isotropic (P0) scattering, ``options.save_angular_flux=True``,
     only vacuum and reflecting boundaries (an isotropic boundary is rejected even with zero
-    strength), and, with the AAH sweep, ``l_max_its`` greater than one. The owning solver checks
-    these requirements in ``Initialize()``.
+    strength). With AAH, this accelerator rejects ``l_max_its=1``. With CBC, it rejects
+    ``l_max_its=1`` if any rank delays angular flux
+    at a cycle cut or a reflecting boundary. The owning solver checks these
+    requirements collectively in ``Initialize()`` and raises ``ValueError`` on every rank
+    if the configuration is invalid.
+
+    SMM returns the eigenvalue of its low-order problem, which differs from the transport
+    eigenvalue by the error of the low-order discretization. A power iteration with SMM therefore
+    fails the check without acceleration and reports
+    :py:meth:`PowerIterationKEigenSolver.IsConverged` False.
     )"
   );
   smm_acceleration.def(
@@ -3040,6 +3660,8 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
     --------
        SMM acceleration is **experimental** and should be used with caution!
        SMM acceleration only supports problems with isotropic scattering.
+       SMM acceleration does not support void groups, in which the transport cross section of a
+       material is zero or below the problem option ``dsa_void_sigma_tr`` (default 1e-12).
 
     Parameters
     ----------
@@ -3049,13 +3671,13 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
         Residual tolerance of the diffusion solves, relative to the norm of their right-hand
         side (the name is historical).
     max_iters: int, default=100
-        Maximum allowable iterations.
+        Maximum allowable iterations of the diffusion solves. Must be at least 1.
     verbose: bool, default=False
         If true, enables verbose output.
     petsc_options: str, default="ssss"
         Additional PETSc options.
     pi_max_its: int, default=50
-        Maximum allowable iterations for inner power iterations.
+        Maximum allowable iterations for inner power iterations. Must be at least 1.
     pi_k_tol: float, default=1.0e-10
         k-eigenvalue tolerance for the inner power iterations.
     sdm: str, default="pwlc"
@@ -3089,20 +3711,34 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
     Each power iteration runs the transport update, with at most ``sweeps_per_update``
     within-group iterations of each groupset in each across-groupset pass (one iteration and one
     pass by default), restricts the transport flux and currents to a coarse mesh, solves the coarse
-    partial-current CMFD (pCMFD) eigenproblem, and scales the transport scalar flux of each
-    coarse cell and coarse group by the ratio of the coarse solution to the restricted flux. The
-    method is fixed: the partial-current closure, unrelaxed corrections, a Wielandt-shifted
-    coarse power iteration converged to a fraction of the transport change, and an automatic
-    coarse linear solver. A coarse value whose restricted transport flux is negative, or whose
-    correction ratio is negative or not finite, keeps the shape of the transport flux: its fine
-    flux is scaled by the overall amplitude of the coarse solution instead of its own ratio. The
-    rest of the correction is applied. A correction whose coarse linear solve fails, whose coarse
-    eigensolve does not converge within 1000 iterations to a positive, finite production and k,
-    or that gives an invalid k or a non-finite flux, is skipped and the unaccelerated transport update is used for
-    that power iteration.
+    partial-current CMFD (pCMFD) eigenproblem, and scales the transport flux moments of each
+    coarse cell and coarse group by the ratio of the coarse solution to the restricted flux, as
+    well as the lagged angular fluxes that the next sweep reads, a saved angular flux and the face
+    outflow tallies. The method is fixed: the
+    partial-current closure, unrelaxed corrections, a Wielandt-shifted coarse power iteration
+    converged to a fraction of the transport change, and an automatic coarse linear solver.
 
-    The owning solver's ``k_tol`` and ``fission_source_tol`` decide convergence. An update whose
-    correction was skipped never ends the iteration.
+    A correction is made only when the coarse eigenproblem is certified to have a positive
+    fundamental mode: every restricted transport flux is positive, so that the partial-current
+    closure is defined, and the coarse operator is then checked to be an M-matrix (nonpositive
+    off-diagonal entries, positive diagonal, and a positive solution ``y`` of ``A y = 1`` with
+    ``A y`` positive, which holds exactly for a nonsingular M-matrix), and the coarse production
+    is checked to be nonnegative and finite. The Wielandt shift is the Collatz-Wielandt upper bound
+    on the coarse eigenvalue from one unshifted iteration. With exact solves it is at or above the
+    fundamental eigenvalue and every coarse iterate stays nonnegative. The computed solves are
+    inexact, so a correction whose coarse solution is not positive is skipped. A coarse linear
+    solve is accepted when its normwise backward error is within the linear solver's relative
+    tolerance. A correction that is not certified, whose coarse linear solve fails, whose coarse
+    eigensolve does not converge within 1000 iterations, or that gives an invalid k or a
+    non-finite flux, is skipped and the unaccelerated transport update is used for that power
+    iteration. A discontinuous transport discretization can give negative cell fluxes and partial
+    currents in optically thick transport cells, which prevents the certificate. A transport update
+    whose fission production is not positive, or whose flux is not finite, cannot be corrected,
+    and the power iteration stops without converging.
+
+    The owning solver's ``k_tol``, ``fission_source_tol`` and ``flux_tol`` decide convergence. They
+    are applied once the last three updates were all applied or all skipped, so that the rate
+    estimate describes one iteration map.
 
     Parameters
     ----------
@@ -3148,10 +3784,7 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
     coarse_groups: int or str, default="auto"
         Number of CMFD energy groups. The ``G`` transport groups are split into consecutive
         coarse groups of ``ceil(G / coarse_groups)`` groups each, which may give fewer coarse
-        groups than requested. The value is a target count, not a width, so not every split of
-        the deprecated ``group_aggregation_size`` can be reproduced. For example, ``G = 10``
-        with ``group_aggregation_size=6`` gives groups of 6 and 4, and ``coarse_groups=2``
-        gives 5 and 5. ``"auto"`` keeps every group when ``G <= 16`` and targets 16
+        groups than requested. ``"auto"`` keeps every group when ``G <= 16`` and targets 16
         coarse groups otherwise.
     verbose: bool, default=False
         If true, prints the coarse-cell optical thickness, operator sign counts, balance
@@ -3170,29 +3803,23 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
     **Coarse linear solver.** CMFD factorizes the coarse operator with SuperLU_DIST or MUMPS,
     or with PETSc's own LU on one rank, when the estimated memory of the factorization is at most 1 GiB per MPI rank, and otherwise
     uses FGMRES with an additive Schwarz preconditioner and ILU(0) subdomain solves. A coarse
-    solve is accepted only if its true residual is small, so a failed iterative solve skips the
-    correction instead of applying it.
+    solve is accepted if its normwise backward error is within the relative linear tolerance or
+    its 2-norm residual is within the absolute linear tolerance, which is ``1e-200`` unless
+    ``petsc_options`` changes it. A correction whose coarse solve is not accepted is skipped
+    instead of applied.
 
-    **Optically thick coarse cells.** With one sweep per update, CMFD converges at a rate that
-    approaches the scattering ratio as the coarse cells become optically thick: about 0.67 per
-    update at 1.35 transport mean free paths, 0.89 at 5.4 and 0.99 at 22, in a medium with
-    scattering ratio 0.99. CMFD warns once when coarse cells are thicker than 3 mean free paths.
+    **Optically thick coarse cells.** With one sweep per update, the power iteration with CMFD
+    converges at a rate that approaches one as the coarse cells become optically thick: about
+    0.66 per update at 1.35 transport mean free paths, 0.93 at 5.4 and 0.99 at 22, whatever the
+    scattering ratio. CMFD warns once when coarse cells are thicker than 3 mean free paths.
     Thinner transport cells in that direction restore fast convergence. The coarse mesh cannot
     be finer than the transport mesh.
 
-    **Deprecated parameters.** These names are accepted with a warning for one release:
-    ``aggregation_size`` (use ``coarse_mesh={"type": t, "size": n}`` with ``t`` the
-    aggregation type in use), ``group_aggregation_size`` (use ``coarse_groups``, which gives the
-    same number of coarse groups but can move their boundaries), ``update_wgs_max_its`` (use
-    ``sweeps_per_update`` of the solver; the deprecated value is used while that is
-    automatic), ``allow_mixed_material_aggregation=True`` (aggregates may always contain several
-    materials, where earlier releases kept them within one mesh block by default), and ``current_closure="partial"``, ``relaxation=1``,
-    ``inactive_iterations=0``, ``update_wgs_abs_tol``, ``balance_residual_tolerance``,
-    ``correction_max_attempts``, ``correction_min_damping``, ``coarse_solver_policy``,
-    ``coarse_direct_solve_threshold``, ``l_abs_tol``, ``l_rel_tol``, ``max_iters``,
-    ``pi_max_its``, ``pi_k_tol`` and ``pi_phi_tol``, which are ignored. ``current_closure="net"``,
-    ``relaxation`` other than 1, ``inactive_iterations`` other than 0, and
-    ``allow_mixed_material_aggregation=False`` are errors.
+    **Angular quadrature.** The quadrature of every groupset must integrate the spherical
+    harmonics of the scattering source over the unit sphere exactly, through the scattering order
+    of that source, the smaller of those of the cross sections and of the quadrature, because the
+    coarse balance models scattering with the zeroth moment only. The solver's ``Initialize()`` rejects a quadrature that does not, for example a product
+    quadrature with one polar level per hemisphere and scattering order 4 or more.
     )"
   );
   cmfd_acceleration.def(

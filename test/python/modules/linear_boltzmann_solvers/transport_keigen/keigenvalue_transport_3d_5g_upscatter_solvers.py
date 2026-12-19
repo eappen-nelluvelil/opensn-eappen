@@ -9,6 +9,9 @@ The reference k is the dominant eigenvalue of inv(T - S) F for the XS data in
 simple_5g_upscatter_fissile.xs.
 """
 
+# The independent five-group matrix gives k = 0.647082071109. The 5e-6 check allows for the
+# printed eigenvalue precision and iteration error.
+
 import os
 import sys
 
@@ -16,17 +19,16 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import (
-        CMFDAcceleration,
-        DiscreteOrdinatesProblem,
-        NonLinearKEigenSolver,
-        PowerIterationKEigenSolver,
-    )
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import (
+    CMFDAcceleration,
+    DiscreteOrdinatesProblem,
+    NonLinearKEigenSolver,
+    PowerIterationKEigenSolver,
+)
 
 
 SIGMA_T = [1.0, 1.0, 1.0, 1.0, 1.0]
@@ -139,25 +141,29 @@ def make_problem():
             "use_precursors": False,
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": True,
-            "max_ags_iterations": 200,
-            "ags_tolerance": 1.0e-10,
         },
         sweep_type=globals().get("sweep_type", "AAH"),
     )
+
+
+# Across-groupset settings of every solver of this test
+AGS = {"max_ags_iterations": 200, "ags_tolerance": 1.0e-10}
 
 
 def run_solver(name):
     problem = make_problem()
     k_tolerance = 1.0e-9
     if name == "PowerIteration":
-        solver = PowerIterationKEigenSolver(problem=problem, max_iters=200, k_tol=k_tolerance)
+        solver = PowerIterationKEigenSolver(
+            problem=problem, max_iters=200, k_tol=k_tolerance, **AGS
+        )
     elif name == "PowerIterationCMFD":
         cmfd = CMFDAcceleration(
             problem=problem,
             coarse_mesh={"type": "local_aggregation", "size": 2},
         )
         solver = PowerIterationKEigenSolver(
-            problem=problem, acceleration=cmfd, max_iters=200, k_tol=k_tolerance
+            problem=problem, acceleration=cmfd, max_iters=200, k_tol=k_tolerance, **AGS
         )
     elif name == "NonLinearKEigen":
         solver = NonLinearKEigenSolver(
@@ -167,6 +173,7 @@ def run_solver(name):
             l_abs_tol=1.0e-10,
             l_max_its=200,
             num_initial_power_iterations=10,
+            **AGS,
         )
     else:
         raise ValueError(f"Unknown solver {name}.")

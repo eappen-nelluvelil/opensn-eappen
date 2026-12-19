@@ -147,9 +147,6 @@ endif()
 if(OPENSN_WITH_HIP AND NOT HIP_ON_NVIDIA)
   message(WARNING "Native AMD HIP builds are not covered by the OpenSn regression CI.")
 endif()
-if(OPENSN_WITH_SYCL)
-  message(WARNING "SYCL builds are not covered by the OpenSn regression CI.")
-endif()
 
 # Python interface
 option(OPENSN_WITH_PYTHON "Build with python support" ON)
@@ -173,7 +170,7 @@ if((OPENSN_USE_GPU_AWARE_MPI AND OPENSN_WITH_GPU) OR (OPENSN_WITH_PYTHON AND OPE
   set(MPI_DETERMINE_LIBRARY_VERSION TRUE)
 endif()
 find_package(MPI REQUIRED)
-find_package(mpicpp-lite 3.1 REQUIRED)
+find_package(mpicpp-lite 3.1.3 REQUIRED)
 if(OPENSN_USE_GPU_AWARE_MPI)
   if(OPENSN_WITH_GPU)
     include(OpenSnGPUAwareMPI)
@@ -349,18 +346,40 @@ if (OPENSN_WITH_GPU)
   add_library(libopensngpu OBJECT ${LIBOPENSNGPU_SRCS})
 endif()
 
-add_library(libopensn SHARED ${LIBOPENSN_SRCS})
+# The version that OpenSn reports comes from VERSION.txt and the git commit. It is found at every
+# build, so that it follows the checked-out commit, and its source is rewritten only when it
+# changes. See cmake/OpenSnBuildVersion.cmake.
+find_package(Git QUIET)
+set(OPENSN_BUILD_VERSION_SRC "${PROJECT_BINARY_DIR}/opensn_build_version.cc")
+add_custom_target(opensn_build_version
+  COMMAND "${CMAKE_COMMAND}"
+          "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+          "-DBASE_VERSION=${PROJECT_VERSION}"
+          "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+          "-DOUTPUT=${OPENSN_BUILD_VERSION_SRC}"
+          -P "${PROJECT_SOURCE_DIR}/cmake/OpenSnBuildVersion.cmake"
+  BYPRODUCTS "${OPENSN_BUILD_VERSION_SRC}"
+  VERBATIM
+)
+
+add_library(libopensn SHARED ${LIBOPENSN_SRCS} ${OPENSN_BUILD_VERSION_SRC})
+add_dependencies(libopensn opensn_build_version)
 
 # The segment-triangle test of the material-hull tracers relies on edge functions that are exactly
 # zero for a triangle seen edge-on, and the closest point of a material-hull triangle on a cross
 # product that is exactly zero for a triangle of zero area; a fused multiply-add would round one of
-# their products only. The classic Intel compiler keeps contraction under -fp-model=precise;
-# -no-fma turns it off.
+# their products only. The uncollided problem corrects the ray-traced cells for conservation in two
+# code paths, one for method = "sweep" and one for method = "ray_trace". They give the same flux,
+# bit for bit, only when the compiler fuses no multiply-add, which it fuses differently in each.
+# The classic Intel compiler keeps contraction under -fp-model=precise; -no-fma turns it off.
+# For the oneAPI compiler, -ffp-contract=off overrides the contraction that -fp-model=precise
+# allows. The override is intended, so its warning is turned off for these files.
 set_source_files_properties(
   framework/mesh/raytrace/hull_segment_tracer.cc
   framework/mesh/raytrace/material_hull.cc
+  modules/linear_boltzmann_solvers/uncollided_problem/uncollided_problem.cc
   PROPERTIES
-  COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang,IntelLLVM>:-ffp-contract=off>;$<$<COMPILE_LANG_AND_ID:CXX,Intel>:-no-fma>")
+  COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang,IntelLLVM>:-ffp-contract=off>;$<$<COMPILE_LANG_AND_ID:CXX,IntelLLVM>:-Wno-overriding-option>;$<$<COMPILE_LANG_AND_ID:CXX,Intel>:-no-fma>")
 
 if (OPENSN_WITH_GPU)
   if (OPENSN_WITH_CUDA)
@@ -558,12 +577,15 @@ if(TARGET caliper)
 endif()
 list(REMOVE_DUPLICATES _opensn_rpath_extra)
 
+# The executables find libopensn from the binary directory, relative to it, also when
+# CMAKE_INSTALL_LIBDIR or CMAKE_INSTALL_BINDIR is absolute.
+file(RELATIVE_PATH _opensn_bin_to_lib "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
 if (APPLE)
   list(PREPEND _opensn_rpath_extra "@loader_path")
-  list(PREPEND _opensn_rpath_extra "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+  list(PREPEND _opensn_rpath_extra "@loader_path/${_opensn_bin_to_lib}")
 elseif(UNIX)
   list(PREPEND _opensn_rpath_extra "$ORIGIN")
-  list(PREPEND _opensn_rpath_extra "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+  list(PREPEND _opensn_rpath_extra "$ORIGIN/${_opensn_bin_to_lib}")
 endif()
 
 if(APPLE OR UNIX)
@@ -604,11 +626,25 @@ endif()
 
 configure_file(config.h.in config.h)
 
+# pyopensn is installed under the prefix, in the site-packages layout of the Python that builds it,
+# so that it loads the libopensn of the same installation, which applications link too. Inputs add
+# the directory to PYTHONPATH, and OpenSnConfig.cmake reports it as OpenSn_PYTHON_DIR. pip installs
+# the module without these rules.
+set(_opensn_config_python_dir "")
+if(OPENSN_WITH_PYTHON_MODULE)
+  find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
+  set(OPENSN_PYTHON_INSTALL_DIR
+      "${CMAKE_INSTALL_LIBDIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
+      CACHE STRING "Directory in which cmake --install installs pyopensn, relative to the prefix")
+  set(_opensn_config_python_dir "${OPENSN_PYTHON_INSTALL_DIR}")
+endif()
+
 # find_package(OpenSn)
 configure_package_config_file(
     ${PROJECT_SOURCE_DIR}/cmake/OpenSnConfig.cmake.in
     OpenSnConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/opensn
+    PATH_VARS CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR
     NO_SET_AND_CHECK_MACRO
 )
 
@@ -695,7 +731,7 @@ if(OPENSN_WITH_PYTHON)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     )
   install(
-        TARGETS libopensnpy
+        TARGETS libopensnpy libopensnpy_bindings
         EXPORT openSnTargets
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -708,17 +744,23 @@ if(OPENSN_WITH_PYTHON)
     )
 
   if(OPENSN_WITH_PYTHON_MODULE)
-    find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
-    set(_opensn_python_module_install_dir "${Python3_SITEARCH}")
-    if(NOT _opensn_python_module_install_dir)
-      set(_opensn_python_module_install_dir "${Python3_SITELIB}")
-    endif()
-    if(NOT _opensn_python_module_install_dir)
-      set(_opensn_python_module_install_dir "${CMAKE_INSTALL_LIBDIR}")
-    endif()
-    set(_opensn_python_package_dir "${_opensn_python_module_install_dir}/pyopensn")
-    if (UNIX)
-      set_target_properties(__init__ PROPERTIES INSTALL_RPATH "${_opensn_install_rpath_lib}")
+    set(_opensn_python_package_dir "${OPENSN_PYTHON_INSTALL_DIR}/pyopensn")
+    if(APPLE OR UNIX)
+      # The module finds libopensn relative to itself, so that the installation can be moved.
+      if(IS_ABSOLUTE "${_opensn_python_package_dir}")
+        set(_opensn_python_package_full_dir "${_opensn_python_package_dir}")
+      else()
+        set(_opensn_python_package_full_dir "${CMAKE_INSTALL_PREFIX}/${_opensn_python_package_dir}")
+      endif()
+      file(RELATIVE_PATH _opensn_python_to_lib
+           "${_opensn_python_package_full_dir}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+      if(APPLE)
+        set(_opensn_python_origin "@loader_path")
+      else()
+        set(_opensn_python_origin "$ORIGIN")
+      endif()
+      set_target_properties(__init__ PROPERTIES INSTALL_RPATH
+        "${_opensn_python_origin}/${_opensn_python_to_lib};${_opensn_install_rpath_lib}")
     endif()
     install(
           TARGETS __init__

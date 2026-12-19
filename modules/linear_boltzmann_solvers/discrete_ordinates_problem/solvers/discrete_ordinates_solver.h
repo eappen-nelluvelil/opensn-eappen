@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "modules/linear_boltzmann_solvers/lbs_problem/groupset_blocked_vector.h"
+#include "modules/linear_boltzmann_solvers/lbs_problem/lbs_structs.h"
 #include "modules/solver.h"
 #include <memory>
 #include <string>
@@ -12,6 +14,7 @@ namespace opensn
 {
 
 class DiscreteOrdinatesProblem;
+class ScopedRestore;
 
 /**
  * Base class for solvers that drive a DiscreteOrdinatesProblem.
@@ -53,14 +56,54 @@ protected:
 
   /**
    * Returns whether the last transport solve converged: the across-groupset iteration when the
-   * problem has more than one groupset, otherwise the within-group solve. Only a solve whose
+   * problem has more than one groupset or a lagged across-groupset source, otherwise the
+   * within-group solve. Only a solve whose
    * convergence test passed counts as converged; a single sweep without a test does not. If the
    * solve did not converge, logs a warning on rank 0. `what` names the solve in the message, for
    * example "Time step 3".
    */
   bool CheckTransportSolveConverged(const std::string& what) const;
 
+  /**
+   * Applies this solver's across-groupset settings to the problem's AGS solver and returns a guard
+   * that restores the previous settings. With one groupset and no lagged across-groupset source,
+   * the AGS solver keeps its single pass.
+   */
+  [[nodiscard]] ScopedRestore ApplyAGSSettings() const;
+
+  /// Collectively reserve buffers for the solve. The guard frees them on exit.
+  [[nodiscard]] ScopedRestore PrepareSweepBuffers() const;
+
+  /**
+   * Returns whether `phi` can be the fundamental k-eigenvalue mode: the fraction of the cell
+   * fission productions with the less common sign is at most kFundamentalModeTolerance. Otherwise
+   * warns on rank 0 that the solution is a higher mode. Collective.
+   */
+  bool CheckFundamentalMode(const GroupsetBlockedSpan<const double>& phi) const;
+
+  /**
+   * Largest fraction of the cell fission production that may have the less common sign before a
+   * converged solve is reported as not converged. The fundamental mode of the transport
+   * k-eigenproblem has a positive fission source (Krein-Rutman theorem). A higher mode f_n is
+   * orthogonal to the positive fundamental adjoint: with w_c > 0 the fission-spectrum-weighted
+   * importance of cell c, sum_c w_c f_c = 0 (Bell and Glasstone, Nuclear Reactor Theory, 1970). So
+   * each sign carries at least w_min / (w_min + w_max) of its production, and this value detects
+   * every higher mode whose importance varies by less than a factor of 999 over the fissile cells.
+   * The value is a choice, not a bound. A discretization that does not preserve positivity, such as
+   * discontinuous finite elements in optically thick cells, gives a fundamental mode a part of the
+   * other sign that grows with the cell thickness, so no value separates both cases. The check is
+   * therefore a diagnostic: the solve is reported as not converged with the possible causes, and
+   * the user decides.
+   */
+  static constexpr double kFundamentalModeTolerance = 1.0e-3;
+
   std::shared_ptr<DiscreteOrdinatesProblem> do_problem_;
+
+private:
+  unsigned int max_ags_iterations_;
+  double ags_tolerance_;
+  AGSConvergenceCheck ags_convergence_check_;
+  AGSGroupsetOrder ags_groupset_order_;
 
 public:
   static InputParameters GetInputParameters();

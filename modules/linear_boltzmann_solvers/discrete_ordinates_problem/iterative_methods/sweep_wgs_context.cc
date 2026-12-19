@@ -8,8 +8,10 @@
 #include "framework/math/petsc_utils/petsc_utils.h"
 #include "framework/logging/log.h"
 #include "framework/runtime.h"
+#include "framework/utils/error.h"
 #include "framework/utils/timer.h"
 #include "framework/utils/caliper_scopes.h"
+#include "framework/utils/collective_error.h"
 #include "caliper/cali.h"
 #include <petscksp.h>
 
@@ -68,21 +70,77 @@ SweepWGSContext::RebuildAngularFluxFromConvergedPhi(bool include_rhs_time_term,
 {
   CALI_CXX_MARK_SCOPE("AngularFluxReconstruction");
 
-  auto scope = GetLHSSourceScope() | GetRHSSourceScope();
-  if (zero_incoming_delayed_psi)
-    scope |= ZERO_INCOMING_DELAYED_PSI;
-  {
-    CALI_CXX_MARK_SCOPE("Source");
-    set_source_function(groupset,
-                        do_problem.GetQMomentsLocal().Blocks(),
-                        do_problem.GetPhiOldLocal().ConstBlocks(),
-                        scope);
-  }
-
+  const auto scope = SetRebuildSources(zero_incoming_delayed_psi);
   sweep_chunk->IncludeRHSTimeTerm(include_rhs_time_term);
   ApplyInverseTransportOperator(scope);
   LBSVecOps::GSScopedCopyPrimarySTLvectors(
     do_problem, groupset, PhiSTLOption::PHI_NEW, PhiSTLOption::PHI_OLD);
+}
+
+SourceFlags
+SweepWGSContext::SetRebuildSources(bool zero_incoming_delayed_psi)
+{
+  auto scope = GetLHSSourceScope() | GetRHSSourceScope();
+  if (zero_incoming_delayed_psi)
+    scope |= ZERO_INCOMING_DELAYED_PSI;
+  CALI_CXX_MARK_SCOPE("Source");
+  if (device_rebuild_inputs and not DeviceSourceFlags().Empty() and
+      do_problem.SupportsDeviceSourceMoments(GetLHSSourceScope()))
+  {
+    const bool built =
+      do_problem.BuildSourceMomentsOnDevice(groupset,
+                                            do_problem.GetPhiOldLocal().ConstBlocks(),
+                                            GetLHSSourceScope(),
+                                            device_rebuild_inputs->flux,
+                                            {},
+                                            device_rebuild_inputs->rhs_sources);
+    OpenSnLogicalErrorIf(not built, "SweepWGSContext: the GPU did not build the rebuild sources.");
+    return scope;
+  }
+  set_source_function(groupset,
+                      do_problem.GetQMomentsLocal().Blocks(),
+                      do_problem.GetPhiOldLocal().ConstBlocks(),
+                      scope | DeviceSourceFlags());
+  return scope;
+}
+
+void
+SweepWGSContext::AdvanceAngularFlux()
+{
+  OpenSnLogicalErrorIf(not sweep_chunk->IsTimeDependent(),
+                       "AdvanceAngularFlux requires a time-dependent sweep chunk.");
+  CALI_CXX_MARK_SCOPE("AngularFluxReconstruction");
+
+  sweep_chunk->AdvanceAngularFlux(true);
+  try
+  {
+    // The preparation is rank-local: it allocates the source scratch, builds the sources and zeroes
+    // the sweep destinations. It can fail on some ranks only, so the ranks agree on it before the
+    // sweep, which communicates and would leave the other ranks waiting. Sources go to scratch, as
+    // in the final sweep of PostSolveCallback that this replaces.
+    std::optional<GroupsetBlockedVector::ScopedBlockOverride> q_override;
+    SourceFlags scope;
+    RunWithCollectiveErrors(
+      [&]
+      {
+        RedirectSourceMoments(false, q_override);
+        scope = SetRebuildSources(false);
+        sweep_chunk->IncludeRHSTimeTerm(true);
+        PrepareSweep(scope);
+      });
+    {
+      CaliperRegionScope cali_sweep_region("Sweep", CaliperSweepScopeDepth());
+      RunPreparedSweep();
+    }
+    LBSVecOps::GSScopedCopyPrimarySTLvectors(
+      do_problem, groupset, PhiSTLOption::PHI_NEW, PhiSTLOption::PHI_OLD);
+  }
+  catch (...)
+  {
+    sweep_chunk->AdvanceAngularFlux(false);
+    throw;
+  }
+  sweep_chunk->AdvanceAngularFlux(false);
 }
 
 void
@@ -142,15 +200,28 @@ SweepWGSContext::ApplyInverseTransportOperator(SourceFlags scope)
 {
   CaliperRegionScope cali_sweep_region("Sweep", CaliperSweepScopeDepth());
 
+  PrepareSweep(scope);
+  RunPreparedSweep();
+}
+
+void
+SweepWGSContext::PrepareSweep(SourceFlags scope)
+{
   ++counter_applications_of_inv_op;
 
-  // Sweep
   const bool use_bndry_source_flag =
     (scope & APPLY_FIXED_SOURCES) and (not do_problem.GetOptions().use_src_moments);
   const bool zero_incoming_delayed_psi = (scope & ZERO_INCOMING_DELAYED_PSI);
   do_problem.ZeroOutflowBalanceVars(groupset);
-  sweep_scheduler.PrepareForSweep(use_bndry_source_flag, zero_incoming_delayed_psi);
+  sweep_scheduler.PrepareForSweep(
+    use_bndry_source_flag,
+    zero_incoming_delayed_psi,
+    not do_problem.IsSweepFluxOnDevice(do_problem.GetFluxBlock(groupset)));
+}
 
+void
+SweepWGSContext::RunPreparedSweep()
+{
   high_resolution_clock::time_point sweep_start = high_resolution_clock::now();
   sweep_scheduler.Sweep();
   high_resolution_clock::time_point sweep_end = high_resolution_clock::now();
@@ -166,7 +237,10 @@ SweepWGSContext::RebuildsFluxAfterSolve() const
 {
   // Krylov methods need the final sweep to recover the actual solution. CSDA problems also need it
   // with classic Richardson to refresh angular, energy-slope, and outflow data from the final
-  // scalar iterate.
+  // scalar iterate. A time step defers it to AdvanceAngularFlux, so the solver keeps its solution
+  // in phi_new until then.
+  if (defer_final_sweep_)
+    return false;
   return (groupset.iterative_method == LinearSystemSolver::IterativeMethod::CLASSIC_RICHARDSON and
           do_problem.GetOptions().csda_enabled) or
          groupset.iterative_method == LinearSystemSolver::IterativeMethod::PETSC_GMRES or
@@ -180,12 +254,16 @@ void
 SweepWGSContext::PostSolveCallback()
 {
   // Perform final sweep with converged phi and delayed psi dofs. Its sources go to scratch, so the
-  // solve leaves q unchanged.
+  // solve leaves q unchanged. During a time step, AdvanceAngularFlux does this sweep instead.
   if (RebuildsFluxAfterSolve())
   {
     const auto q_override = RedirectSourceMoments(false);
     RebuildAngularFluxFromConvergedPhi(sweep_chunk->IsTimeDependent());
   }
+
+  // The positron outflow through the cutoff of this groupset is now consistent with its scalar
+  // flux. It sources the annihilation photons of the photon groupset solves that follow.
+  do_problem.UpdateCSDAAnnihilationSource(groupset);
 }
 
 } // namespace opensn

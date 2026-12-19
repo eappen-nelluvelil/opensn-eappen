@@ -6,6 +6,7 @@
 #include "framework/logging/log_format.h"
 #include "framework/runtime.h"
 #include "framework/logging/log.h"
+#include <algorithm>
 #include <sstream>
 #include <limits>
 
@@ -19,7 +20,8 @@ ToPetscInt(const int64_t value, const char* name)
 {
   OpenSnLogicalErrorIf(value < static_cast<int64_t>(std::numeric_limits<PetscInt>::min()) or
                          value > static_cast<int64_t>(std::numeric_limits<PetscInt>::max()),
-                       std::string(name) + " is out of PetscInt range");
+                       std::string(name) + " (" + std::to_string(value) +
+                         ") is outside the range of PETSc integers.");
   return static_cast<PetscInt>(value);
 }
 } // namespace
@@ -313,8 +315,6 @@ KSPMonitorRelativeToRHS(KSP ksp, PetscInt n, PetscReal rnorm, void* /* context *
   ierr = VecNorm(Rhs, NORM_2, &rhs_norm);
   if (ierr != PETSC_SUCCESS)
     return ierr;
-  if (rhs_norm < 1.0e-12)
-    rhs_norm = 1.0;
 
   // Get solver name
   const char* ksp_name = nullptr;
@@ -331,7 +331,14 @@ KSPMonitorRelativeToRHS(KSP ksp, PetscInt n, PetscReal rnorm, void* /* context *
   // Print message
   std::stringstream buff;
   buff << ksp_name << " iteration = " << n;
-  AppendNumericField(buff, "residual", rnorm / rhs_norm, Scientific(6));
+  if (rhs_norm == 0.0)
+  {
+    // A PETSc norm can also round to zero for a very small nonzero vector.
+    AppendNumericField(buff, "residual", rnorm, Scientific(6));
+    buff << ", scale = absolute (PETSc reported a zero RHS norm)";
+  }
+  else
+    AppendNumericField(buff, "residual", rnorm / rhs_norm, Scientific(6));
 
   log.Log() << no_wrap << buff.str();
 
@@ -348,8 +355,8 @@ CopyVecToSTLvector(Vec x, std::vector<double>& data, size_t N, bool resize_STL)
   }
   else
     OpenSnLogicalErrorIf(data.size() < N,
-                         "data.size() < N, " + std::to_string(data.size()) + " < " +
-                           std::to_string(N));
+                         "The destination vector has " + std::to_string(data.size()) +
+                           " values, fewer than the " + std::to_string(N) + " to copy.");
 
   const PetscScalar* x_ref = nullptr;
   OpenSnPETScCall(VecGetArrayRead(x, &x_ref));
@@ -369,8 +376,8 @@ CopyVecToSTLvectorWithGhosts(Vec x, std::vector<double>& data, size_t N, bool re
   }
   else
     OpenSnLogicalErrorIf(data.size() != N,
-                         "data.size() != N, " + std::to_string(data.size()) + " < " +
-                           std::to_string(N));
+                         "The destination vector has " + std::to_string(data.size()) +
+                           " values, but " + std::to_string(N) + " are copied.");
 
   auto info = GetGhostVectorLocalViewRead(x);
   const PetscScalar* x_ref = info.x_localized_raw;
@@ -382,10 +389,15 @@ CopyVecToSTLvectorWithGhosts(Vec x, std::vector<double>& data, size_t N, bool re
 void
 CopySTLvectorToVec(const std::vector<double>& data, Vec x, size_t N)
 {
+  PetscInt local_size = 0;
+  OpenSnPETScCall(VecGetLocalSize(x, &local_size));
+  const auto local_count = static_cast<size_t>(local_size);
+  OpenSnInvalidArgumentIf(N > data.size() or N > local_count,
+                          "PETSc vector copy count exceeds the source or local destination size.");
   PetscScalar* x_ref = nullptr;
   OpenSnPETScCall(VecGetArray(x, &x_ref));
 
-  std::copy(data.begin(), data.end(), x_ref);
+  std::copy_n(data.begin(), N, x_ref);
 
   OpenSnPETScCall(VecRestoreArray(x, &x_ref));
 }
@@ -484,10 +496,20 @@ GetPETScConvergedReasonstring(KSPConvergedReason reason)
   std::stringstream ostr;
   switch (reason)
   {
+    // PETSc 3.24 renamed these reasons. The strings keep the old names, so the output does not
+    // depend on the PETSc version.
+#if PETSC_VERSION_LT(3, 24, 0)
     case KSP_CONVERGED_RTOL_NORMAL:
+#else
+    case KSP_CONVERGED_RTOL_NORMAL_EQUATIONS:
+#endif
       ostr << "KSP_CONVERGED_RTOL_NORMAL";
       break;
+#if PETSC_VERSION_LT(3, 24, 0)
     case KSP_CONVERGED_ATOL_NORMAL:
+#else
+    case KSP_CONVERGED_ATOL_NORMAL_EQUATIONS:
+#endif
       ostr << "KSP_CONVERGED_ATOL_NORMAL";
       break;
     case KSP_CONVERGED_RTOL:
@@ -583,7 +605,13 @@ GetPETScConvergedReasonstring(SNESConvergedReason reason)
     case SNES_DIVERGED_LINEAR_SOLVE:
       ostr << "SNES_DIVERGED_LINEAR_SOLVE";
       break;
+#if PETSC_VERSION_LT(3, 25, 0)
     case SNES_DIVERGED_FNORM_NAN:
+#else
+    case SNES_DIVERGED_FUNCTION_NANORINF:
+#endif
+      // PETSc 3.25 renamed this reason. The string keeps the old name, so the output does not
+      // depend on the PETSc version.
       ostr << "SNES_DIVERGED_FNORM_NAN";
       break;
     case SNES_DIVERGED_MAX_IT:

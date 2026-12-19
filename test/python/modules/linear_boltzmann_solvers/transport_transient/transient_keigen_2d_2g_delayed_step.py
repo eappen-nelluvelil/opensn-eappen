@@ -11,7 +11,11 @@ setting.
 terms.
 
 FP_RATIO_ACTUAL = 1.2 from scaling sigma_f by 1.2.
+The option sweep_type selects "AAH" (default) or "CBC".
 """
+
+# The prescribed step gives the reference ratio of 1.2. The 1e-06 limit allows for iteration and
+# roundoff errors.
 
 import os
 import sys
@@ -20,16 +24,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        PowerIterationKEigenSolver,
-        TransientSolver,
-    )
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.mesh import OrthogonalMeshGenerator
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    PowerIterationKEigenSolver,
+    TransientSolver,
+)
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.xs import MultiGroupXS
+from pyopensn.mesh import OrthogonalMeshGenerator
 
 if __name__ == "__main__":
     dx = 6.0 / 6
@@ -79,6 +82,7 @@ if __name__ == "__main__":
             "verbose_inner_iterations": False,
             "verbose_outer_iterations": False,
         },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
     keigen = PowerIterationKEigenSolver(problem=phys)

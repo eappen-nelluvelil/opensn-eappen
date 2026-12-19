@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+# The pass flag compares the resumed and uninterrupted solutions. The flag must match exactly.
+
 import os
 import shutil
 import sys
@@ -21,13 +23,12 @@ def MPIBarrier():
     comm.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, TransientSolver
 
 
 def write_xs_file(xs_path):
@@ -93,6 +94,7 @@ def make_problem(xs_path, restart_read="", restart_write=""):
         mesh=grid,
         num_groups=2,
         time_dependent=True,
+        use_gpus=use_gpus,
         groupsets=[
             {
                 "groups_from_to": (0, 1),
@@ -109,6 +111,7 @@ def make_problem(xs_path, restart_read="", restart_write=""):
             {"name": "zmax", "type": "reflecting"},
         ],
         options=options,
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
 
 
@@ -118,6 +121,10 @@ def max_abs_diff(v1, v2):
         diff = max(diff, abs(a - b))
     return diff
 
+
+# The input variable use_gpus runs the sweeps on GPUs.
+if "use_gpus" not in globals():
+    use_gpus = False
 
 if __name__ == "__main__":
     num_procs = 4

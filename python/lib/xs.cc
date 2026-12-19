@@ -52,14 +52,15 @@ WrapMultiGroupXS(py::module& xs)
       self.ReplaceContents(MultiGroupXS::CreateSimpleOneGroup(sigma_t, c, velocity));
     },
     R"(
-    Populate this object with a one-group cross section.
+    Populate this object with a one-group cross section. All inputs must be finite.
 
     Parameters
     ----------
     sigma_t: float
-        Total cross section.
+        Non-negative total cross section.
     c: float
-        Scattering ratio.
+        Non-negative scattering ratio. Ratios greater than one represent net particle production
+        in the transfer cross section.
     velocity: float, optional
         Group velocity. If provided and positive, inverse velocity
         is populated with 1.0/velocity.
@@ -129,7 +130,7 @@ WrapMultiGroupXS(py::module& xs)
     ----------
 
     combinations: List[Tuple[pyopensn.xs.MultiGroupXS, float]]
-        List of ``(cross_section, density)`` pairs.
+        List of non-null cross sections paired with finite density weights.
         The density values are linear weights used to combine raw cross sections.
 
     Returns
@@ -144,10 +145,17 @@ WrapMultiGroupXS(py::module& xs)
 
     - Raw XS terms are density-weighted sums:
       :math:`\sigma = \sum_i d_i \sigma_i`
-      (e.g. total, absorption, fission, transfer, production).
+      (e.g. total, absorption, transfer).
+    - If the density weights of the fissionable inputs sum to less than
+      :math:`10^{-12}`, the mixture is nonfissionable and omits fission
+      and precursor data. At or above this cutoff, fission cross sections
+      and production matrices use the same linear weights as the total.
+      If any fissionable input supplies precursor data in this case, all
+      fissionable inputs must supply them, including those with zero weight.
     - Named custom 1D XS are preserved and combined with the same density weighting.
     - Fission spectra and precursor yields are weighted by fissile density
-      fraction so their sums remain normalized.
+      fraction. If any fissionable input with nonzero weight lacks a total
+      spectrum, the result has an empty ``chi``.
     - All inputs must have the same number of groups. Inputs may omit energy
       bounds; all supplied bounds must match per group, and the result keeps them.
     - CEPXS stopping power and energy-deposition responses are density-weighted
@@ -255,10 +263,68 @@ WrapMultiGroupXS(py::module& xs)
     py::arg("particle_order") = std::vector<std::string>()
   );
   multigroup_xs.def(
+    "LoadFromRadiant",
+    [](MultiGroupXS& self, const std::string& file_name, int material_id)
+    {
+      self.ReplaceContents(MultiGroupXS::LoadFromRadiant(file_name, material_id));
+    },
+    R"(
+    Load multi-group cross sections from an FMAC-M file written by Radiant.jl.
+
+    Parameters
+    ----------
+    file_name : str
+        FMAC-M text library written by Radiant's ``Cross_Sections.write``.
+    material_id : int, default=0
+        Zero-based index of the material to load from the library.
+
+    Notes
+    -----
+    The particle species of each group comes from the particle names in the
+    file. Each species keeps its own energy group structure, including its
+    maximum energy and cutoff. Values are macroscopic at the material density
+    used by Radiant, so combine or scale them with a factor of 1 for that
+    density.
+
+    The method imports total and transfer cross sections and, when the
+    library contains them, energy deposition and the custom 1D XS
+    ``charge_deposition``. Absorption is derived from the total and transfer
+    cross sections.
+
+    Charged-particle libraries for CSDA transport must be produced in
+    Radiant's OpenSn CSDA mode with ``Cross_Sections.set_opensn_csda(true)``.
+    That mode writes group-averaged restricted stopping powers, omits
+    momentum transfer, and leaves the continuous slowing-down contributions
+    out of the energy and charge deposition data because OpenSn computes
+    them. OpenSn rejects libraries with momentum transfer, and libraries
+    with stopping powers but no group-averaged stopping powers. The OpenSn
+    CSDA mode is available in a modified version of Radiant. Contact the
+    OpenSn developers for more information.
+
+    Libraries produced in Radiant's OpenSn CSDA mode store reals with 17
+    significant digits, which reproduce Radiant's double-precision values.
+    Standard Radiant libraries store six significant digits. That rounding
+    can shift the absorption derived from large total cross sections by
+    about 1 cm^-1.
+
+    This method mutates ``self`` by replacing its current contents.
+
+    Raises
+    ------
+    RuntimeError
+        If the file cannot be read, or its content is malformed or not
+        supported.
+    ValueError
+        If ``material_id`` is out of range.
+    )",
+    py::arg("file_name"),
+    py::arg("material_id") = 0
+  );
+  multigroup_xs.def(
     "Scale",
     &MultiGroupXS::Scale,
     R"(
-    Scale the cross sections in-place.
+    Scale the cross sections in-place by a finite, non-negative factor.
 
     Notes
     -----
@@ -317,7 +383,7 @@ WrapMultiGroupXS(py::module& xs)
   multigroup_xs.def_property_readonly(
     "chi",
     XS_GETTER(GetChi),
-    "Get neutron fission spectrum."
+    "Get the total neutron fission spectrum, or an empty vector if unavailable."
   );
   multigroup_xs.def_property_readonly(
     "nu_sigma_f",

@@ -15,16 +15,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator, KBAGraphPartitioner
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume, FieldFunctionInterpolationLine
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import Vector3
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator, KBAGraphPartitioner
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume, FieldFunctionInterpolationLine
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import Vector3
 
 if __name__ == "__main__":
 
@@ -106,7 +105,6 @@ if __name__ == "__main__":
             {"name": "zmax", "type": "isotropic", "group_strength": bsrc},
         ],
         options={
-            "max_ags_iterations": 50,
             "fused_aao_sweep": bool(globals().get("fused_aao_sweep", False)),
             **({"fused_aao_lanes": int(fused_aao_lanes)} if "fused_aao_lanes" in globals() else {}),
         },
@@ -114,7 +112,7 @@ if __name__ == "__main__":
     )
 
     # Initialize and Execute Solver
-    ss_solver = SteadyStateSourceSolver(problem=phys)
+    ss_solver = SteadyStateSourceSolver(problem=phys, max_ags_iterations=50)
     ss_solver.Initialize()
     ss_solver.Execute()
 

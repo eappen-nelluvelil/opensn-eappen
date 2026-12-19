@@ -9,14 +9,26 @@
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/wgs_linear_solver.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep/angle_set/angle_set.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/groupset/lbs_groupset.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep/sweep_setup_error.h"
 #include "framework/utils/error.h"
 #include <algorithm>
+#include <string>
 
 namespace opensn
 {
 
 namespace
 {
+
+std::shared_ptr<SweepChunk>
+MakeSweepChunkCollectively(const SweepChunkFactory& factory, LBSGroupset& groupset)
+{
+  std::shared_ptr<SweepChunk> chunk;
+  detail::RunSweepSetupCollectively(
+    [&] { chunk = factory(groupset); },
+    [&] { return "Sweep chunk construction failed for groupset " + std::to_string(groupset.id); });
+  return chunk;
+}
 
 void
 UpdateSweepWorkLimits(SolverScheme& scheme, LBSGroupset& groupset)
@@ -49,13 +61,14 @@ MakeWGSContext(DiscreteOrdinatesProblem& problem,
     APPLY_FIXED_SOURCES | APPLY_AGS_SCATTER_SOURCES | APPLY_AGS_FISSION_SOURCES;
   if (problem.IsTimeDependent())
     rhs_scope |= APPLY_PREVIOUS_PRECURSOR_SOURCES;
+  auto sweep_chunk = MakeSweepChunkCollectively(sweep_chunk_factory, groupset);
   return std::make_shared<SweepWGSContext>(problem,
                                            groupset,
                                            set_source_function,
                                            APPLY_WGS_SCATTER_SOURCES | APPLY_WGS_FISSION_SOURCES,
                                            rhs_scope,
                                            options.verbose_inner_iterations,
-                                           sweep_chunk_factory(groupset));
+                                           sweep_chunk);
 }
 
 std::shared_ptr<LinearSolver>
@@ -73,21 +86,16 @@ std::shared_ptr<AGSLinearSolver>
 MakeAGSSolver(DiscreteOrdinatesProblem& problem,
               const std::vector<std::shared_ptr<LinearSolver>>& wgs_solvers)
 {
-  const auto& options = problem.GetOptions();
   auto ags_solver = std::make_shared<AGSLinearSolver>(problem, wgs_solvers);
-  if (problem.GetNumGroupsets() == 1)
+  // A solver applies its across-groupset settings while it executes. One groupset needs exactly one
+  // pass, unless a lagged across-groupset source needs the iteration.
+  if (problem.GetNumGroupsets() == 1 and not problem.HasLaggedAGSSource())
   {
     ags_solver->SetMaxIterations(1);
     ags_solver->SetVerbosity(false);
   }
   else
-  {
-    // The default for fixed-source and time-dependent solves; the power iteration solver applies
-    // its own default while it executes.
-    ags_solver->SetMaxIterations(options.max_ags_iterations.value_or(100));
-    ags_solver->SetVerbosity(options.verbose_inner_iterations);
-  }
-  ags_solver->SetTolerance(options.ags_tolerance);
+    ags_solver->SetVerbosity(problem.GetOptions().verbose_inner_iterations);
 
   return ags_solver;
 }
@@ -119,7 +127,9 @@ BuildSolvers(DiscreteOrdinatesProblem& problem,
   {
     auto& groupset = problem.GetGroupset(gsid);
     const auto& wgs_context = result.wgs_contexts[gsid];
-    OpenSnLogicalErrorIf(not wgs_context, problem.GetName() + ": Null WGS context.");
+    OpenSnLogicalErrorIf(not wgs_context,
+                         problem.GetName() + ": Groupset " + std::to_string(gsid) +
+                           " has no within-group solver context.");
     result.wgs_solvers.push_back(
       MakeWGSSolver(groupset, wgs_context, options.verbose_inner_iterations));
   }

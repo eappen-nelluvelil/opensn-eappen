@@ -28,7 +28,7 @@ SteppingMethodStringName(SteppingMethod method)
     case SteppingMethod::THETA_SCHEME:
       return "theta_scheme";
     default:
-      throw std::logic_error(__PRETTY_FUNCTION__);
+      throw std::logic_error("Unknown time-stepping method.");
   }
 }
 #pragma GCC diagnostic pop
@@ -44,6 +44,17 @@ IsTimeInWindow(const double time, const double start_time, const double end_time
     return rel_tol * scale;
   };
   return time >= start_time - tol(start_time) and time <= end_time + tol(end_time);
+}
+
+BDF2StepCoefficients
+ComputeBDF2StepCoefficients(const double dt, const double dt_prev)
+{
+  if (not(dt > 0.0) or not(dt_prev >= 0.0) or not std::isfinite(dt) or not std::isfinite(dt_prev))
+    throw std::invalid_argument("ComputeBDF2StepCoefficients: dt must be positive and finite, "
+                                "and dt_prev non-negative and finite.");
+  const double omega = dt_prev > 0.0 ? dt / dt_prev : 0.0;
+  const double denominator = 1.0 + 2.0 * omega;
+  return {(1.0 + omega) / denominator, omega * omega / denominator};
 }
 
 } // namespace opensn

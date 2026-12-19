@@ -27,20 +27,72 @@
 #include "framework/utils/error.h"
 #include "framework/utils/caliper_scopes.h"
 #include "framework/runtime.h"
+#include "framework/mpi/mpi_utils.h"
 #include "caliper/cali.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <numeric>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
+#include <utility>
 
 namespace opensn
 {
 
+namespace
+{
+
+/// Lagged angular flux of one groupset and the layout fingerprint of its slots.
+struct SavedDelayedPsi
+{
+  std::vector<double> values;
+  std::uint64_t layout = 0;
+};
+
+std::vector<SavedDelayedPsi>
+SaveOldDelayedPsi(std::vector<LBSGroupset>& groupsets)
+{
+  std::vector<SavedDelayedPsi> saved(groupsets.size());
+  for (size_t gs = 0; gs < groupsets.size(); ++gs)
+    if (groupsets[gs].angle_agg)
+    {
+      saved[gs].values = groupsets[gs].angle_agg->GetOldDelayedAngularDOFsAsSTLVector();
+      saved[gs].layout = groupsets[gs].angle_agg->GetDelayedAngularDOFLayoutFingerprint();
+    }
+  return saved;
+}
+
+/**
+ * Restores the lagged angular flux of each groupset whose layout is unchanged on all ranks. A new
+ * layout of the same size can put the values in other slots, so a size check is not sufficient.
+ * Collective.
+ */
+void
+RestoreOldDelayedPsi(std::vector<LBSGroupset>& groupsets, const std::vector<SavedDelayedPsi>& saved)
+{
+  for (size_t gs = 0; gs < groupsets.size(); ++gs)
+  {
+    auto& angle_agg = groupsets[gs].angle_agg;
+    if (not angle_agg)
+      continue;
+    const auto num_delayed_psi = angle_agg->GetNumDelayedAngularDOFs().first;
+    bool same_layout = saved[gs].values.size() == num_delayed_psi and
+                       saved[gs].layout == angle_agg->GetDelayedAngularDOFLayoutFingerprint();
+    mpi_comm.all_reduce(same_layout, mpi::op::logical_and<bool>());
+    if (same_layout and num_delayed_psi > 0)
+      angle_agg->SetOldDelayedAngularDOFsFromSTLVector(saved[gs].values);
+  }
+}
+
+} // namespace
 InputParameters
 DiscreteOrdinatesProblem::GetInputParameters()
 {
@@ -100,6 +152,7 @@ DiscreteOrdinatesProblem::GetBoundaryOptionsBlock()
   params.ConstrainParameterRange(
     "type", AllowableRangeList::New({"vacuum", "isotropic", "reflecting", "arbitrary"}));
 
+  params.SetErrorOriginScope("DiscreteOrdinatesProblem boundary condition");
   return params;
 }
 
@@ -107,7 +160,7 @@ std::shared_ptr<DiscreteOrdinatesProblem>
 DiscreteOrdinatesProblem::Create(const ParameterBlock& params)
 {
   return Build(std::shared_ptr<DiscreteOrdinatesProblem>(new DiscreteOrdinatesProblem(
-    MakeInputParameters<DiscreteOrdinatesProblem>("lbs::DiscreteOrdinatesProblem", params))));
+    MakeInputParameters<DiscreteOrdinatesProblem>("DiscreteOrdinatesProblem", params))));
 }
 
 DiscreteOrdinatesProblem::DiscreteOrdinatesProblem(const InputParameters& params)
@@ -264,28 +317,31 @@ DiscreteOrdinatesProblem::GetWGSContext(int groupset_id)
   return *wgs_context_ptr;
 }
 
-std::vector<std::vector<double>>&
+PsiLocalStorage&
 DiscreteOrdinatesProblem::GetPsiNewLocal()
 {
-  return psi_new_local_;
+  OpenSnLogicalErrorIf(not psi_new_local_,
+                       GetName() +
+                         ": angular-flux storage requested before the problem was built.");
+  return *psi_new_local_;
 }
 
-const std::vector<std::vector<double>>&
+const PsiLocalStorage&
 DiscreteOrdinatesProblem::GetPsiNewLocal() const
 {
-  return psi_new_local_;
+  OpenSnLogicalErrorIf(not psi_new_local_,
+                       GetName() +
+                         ": angular-flux storage requested before the problem was built.");
+  return *psi_new_local_;
 }
 
-std::vector<std::vector<double>>&
-DiscreteOrdinatesProblem::GetPsiOldLocal()
+std::unique_ptr<PsiLocalStorage>
+DiscreteOrdinatesProblem::CreateAngularFluxStorage(std::size_t groupset_id) const
 {
-  return psi_old_local_;
-}
-
-const std::vector<std::vector<double>>&
-DiscreteOrdinatesProblem::GetPsiOldLocal() const
-{
-  return psi_old_local_;
+  auto storage = MakePsiLocalStorage(use_gpus_);
+  storage->Configure(*grid_, *discretization_, groupsets_);
+  storage->Allocate(groupset_id);
+  return storage;
 }
 
 std::vector<double>&
@@ -388,8 +444,10 @@ DiscreteOrdinatesProblem::CheckConfigurationErrors(std::vector<std::string>& err
 
   if (IsTimeDependent())
   {
-    if (UseGPUs())
-      errors.emplace_back("Time-dependent problems are not supported on GPUs.");
+    if (UseGPUs() and sweep_type_ != "AAH")
+      errors.emplace_back(
+        "Time-dependent problems on GPUs require sweep_type=\"AAH\"; CBC sweeps are not "
+        "supported.");
     if (not SupportsTimeDependentMode())
       errors.emplace_back(
         "Time-dependent curvilinear (RZ and 1D spherical) problems are not yet supported.");
@@ -403,7 +461,7 @@ DiscreteOrdinatesProblem::CheckConfigurationErrors(std::vector<std::string>& err
           "Time-dependent mode requires VELOCITY or INV_VELOCITY data for every group, but the "
           "cross section assigned to block ID " +
           std::to_string(block_id) +
-          " has none (for MultiGroupXS::CreateSimpleOneGroup, pass a positive `velocity`).");
+          " has none (for MultiGroupXS.CreateSimpleOneGroup, pass a positive `velocity`).");
   }
 
   if (HasUncollidedFlux())
@@ -485,8 +543,12 @@ DiscreteOrdinatesProblem::CheckConfigurationErrors(std::vector<std::string>& err
       errors.emplace_back("Groupset " + std::to_string(groupset.id) +
                           ": wgdsa_energy_coupling requires apply_wgdsa.");
 
-  // Quadratures: every groupset needs one, with a common scattering order and the mesh dimension.
+  // Quadratures: every groupset needs one, with the mesh dimension and the moment layout of the
+  // first quadrature. Scattering couples groups by moment index, so every groupset must list the
+  // same spherical harmonics in the same order.
   const auto grid_dim = grid_->GetDimension();
+  int mismatched_groupset = -1;
+  const AngularQuadrature* reference = nullptr;
   for (const auto& groupset : groupsets_)
   {
     if (not groupset.quadrature)
@@ -495,9 +557,15 @@ DiscreteOrdinatesProblem::CheckConfigurationErrors(std::vector<std::string>& err
                           " does not have an associated quadrature set.");
       continue;
     }
+    if (not reference)
+      reference = groupset.quadrature.get();
+    const auto quad_dim = groupset.quadrature->GetDimension();
     if (groupset.quadrature->GetScatteringOrder() != scattering_order_)
       errors.emplace_back("Number of scattering moments differs between groupsets.");
-    const auto quad_dim = groupset.quadrature->GetDimension();
+    else if (quad_dim == reference->GetDimension() and
+             groupset.quadrature->GetMomentToHarmonicsIndexMap() !=
+               reference->GetMomentToHarmonicsIndexMap())
+      mismatched_groupset = groupset.id;
     if (grid_dim != quad_dim)
       errors.emplace_back("Dimensionality of quadrature set (" + std::to_string(quad_dim) +
                           ") for groupset #" + std::to_string(groupset.id) +
@@ -532,14 +600,19 @@ DiscreteOrdinatesProblem::CheckConfigurationErrors(std::vector<std::string>& err
       }
   }
 
+  // A rank with a different harmonic order must not leave the other ranks to enter setup.
+  mpi_comm.all_reduce(mismatched_groupset, mpi::op::max<int>());
+  if (mismatched_groupset >= 0)
+    errors.emplace_back("Groupset " + std::to_string(mismatched_groupset) +
+                        ": its quadrature selects different spherical harmonics, or orders "
+                        "them differently, than the quadrature of the first groupset.");
+
   // The fused scheduler is only for GPU AAH sweeps.
   if (options_.fused_aao_sweep and (not use_gpus_ or sweep_type_ != "AAH"))
     errors.emplace_back("fused_aao_sweep requires sweep_type=\"AAH\" and use_gpus=True.");
 
-  // Only the CPU AAH communicator limits its posted sends.
-  if (options_.max_mpi_outstanding_sends > 0 and (use_gpus_ or sweep_type_ != "AAH"))
-    errors.emplace_back(
-      "max_mpi_outstanding_sends requires sweep_type=\"AAH\" and use_gpus=False.");
+  if (options_.max_mpi_outstanding_sends > 0 and use_gpus_)
+    errors.emplace_back("max_mpi_outstanding_sends requires use_gpus=False.");
 
   CheckCSDA(errors);
 
@@ -629,7 +702,7 @@ DiscreteOrdinatesProblem::CheckCSDA(std::vector<std::string>& errors) const
     errors.emplace_back(error.what());
   }
 
-  for (const auto& [_, xs] : xs_map)
+  for (const auto& [block_id, xs] : xs_map)
   {
     const auto& stopping_power = xs->GetStoppingPower();
     if (stopping_power.empty())
@@ -644,6 +717,22 @@ DiscreteOrdinatesProblem::CheckCSDA(std::vector<std::string>& errors) const
       errors.emplace_back("CSDA stopping power must contain finite, nonnegative values.");
     if (xs->GetStoppingPowerGroupRanges().size() > 2)
       errors.emplace_back("CSDA supports at most two disjoint nonzero-stopping-power ranges.");
+
+    // The sweep, WGDSA and the cutoff rules split slowing down by the species of each material, so
+    // a material cannot take the species of its charged groups from another material.
+    const auto& types = xs->GetParticleTypes();
+    bool reported = false;
+    for (const auto& [g_begin, g_end] : xs->GetStoppingPowerGroupRanges())
+      for (unsigned int g = g_begin; g < g_end and not reported; ++g)
+        if (g >= types.size() or
+            (types[g] != ParticleType::ELECTRON and types[g] != ParticleType::POSITRON))
+        {
+          errors.emplace_back("The material of block " + std::to_string(block_id) +
+                              " has nonzero stopping power in group " + std::to_string(g) +
+                              " but no electron or positron identity for it. Supply "
+                              "particle_order when loading the CEPXS library.");
+          reported = true;
+        }
   }
 
   const auto charged_ranges = FindCSDAProblemChargedGroupRanges(xs_map, num_groups_);
@@ -655,16 +744,10 @@ DiscreteOrdinatesProblem::CheckCSDA(std::vector<std::string>& errors) const
     errors.emplace_back(
       "CSDA supports at most two disjoint nonzero-stopping-power ranges across all materials.");
 
+  // Each material identifies its charged groups (see above). The materials must also agree.
   try
   {
-    const auto particle_types = ResolveCSDAProblemParticleTypes(xs_map, num_groups_);
-    for (const auto& [g_begin, g_end] : charged_ranges)
-      for (unsigned int g = g_begin; g < g_end; ++g)
-        if (particle_types[g] != ParticleType::ELECTRON and
-            particle_types[g] != ParticleType::POSITRON)
-          errors.emplace_back("Charged group " + std::to_string(g) +
-                              " has no electron or positron identity. Supply particle_order when "
-                              "loading the CEPXS library.");
+    ResolveCSDAProblemParticleTypes(xs_map, num_groups_);
   }
   catch (const std::invalid_argument& error)
   {
@@ -707,12 +790,16 @@ DiscreteOrdinatesProblem::BuildRuntimeData()
     phi_e_new_local_.clear();
   InitializeFCS();
 
-  UpdateAngularFluxStorage();
+  // The storage layout follows the angle sets, so it is configured once they are built and sorted
+  // (UpdateAngularFluxStorage below).
+  if (not psi_new_local_)
+    psi_new_local_ = MakePsiLocalStorage(use_gpus_);
   InitializeSourceFunction();
 
   // Initialize groupsets for sweeping
   InitializeSweepDataStructures();
   dsa_time_absorption_scale_ = ComputeDSATimeAbsorptionScale();
+  BuildDSAVoidDiffusionCoefficients();
   for (auto& groupset : groupsets_)
   {
     InitFluxDataStructures(groupset);
@@ -726,6 +813,7 @@ DiscreteOrdinatesProblem::BuildRuntimeData()
 
   // Initialize runtime boundary data
   RebuildBoundaryRuntimeData();
+  UpdateAngularFluxStorage();
 
   InitializeSolverSchemes();
 }
@@ -735,7 +823,7 @@ DiscreteOrdinatesProblem::RebuildRuntimeObjects()
 {
   // Rebuilding the boundaries and sweep schedulers zeroes the lagged angular fluxes of reflecting
   // boundaries and sweep cycles. They are solution state (e.g. the steady state a transient starts
-  // from), so restore them when the boundary types, and therefore their layout, are unchanged.
+  // from). Restore them when the boundary types and the slot layouts are unchanged.
   const auto get_boundary_types = [this]
   {
     std::map<uint64_t, LBSBoundaryType> types;
@@ -744,19 +832,17 @@ DiscreteOrdinatesProblem::RebuildRuntimeObjects()
     return types;
   };
   const auto old_boundary_types = get_boundary_types();
-  std::vector<std::vector<double>> saved_delayed_psi_old(groupsets_.size());
-  for (auto& groupset : groupsets_)
-    if (groupset.angle_agg)
-      saved_delayed_psi_old[groupset.id] =
-        groupset.angle_agg->GetOldDelayedAngularDOFsAsSTLVector();
+  const auto saved_delayed_psi_old = SaveOldDelayedPsi(groupsets_);
 
   LBSProblem::RebuildRuntimeObjects();
-  UpdateAngularFluxStorage();
   InitializeSourceFunction();
   InitializeBoundaries();
   RebuildBoundaryRuntimeData();
+  // After the boundaries, which can reorder the directions of the angle sets on GPUs.
+  UpdateAngularFluxStorage();
   // Build the diffusion acceleration operators with the time absorption of the current mode.
   dsa_time_absorption_scale_ = ComputeDSATimeAbsorptionScale();
+  BuildDSAVoidDiffusionCoefficients();
   for (auto& groupset : groupsets_)
   {
     WGDSA::CleanUp(groupset);
@@ -769,24 +855,26 @@ DiscreteOrdinatesProblem::RebuildRuntimeObjects()
   // New time-dependent boundaries are evaluated at time zero; evaluate them at the problem time.
   SetTime(time_);
 
-  if (get_boundary_types() != old_boundary_types)
-    return;
-  for (auto& groupset : groupsets_)
-  {
-    if (not groupset.angle_agg)
-      continue;
-    // Collective on first use; every rank calls it.
-    const auto num_delayed_psi = groupset.angle_agg->GetNumDelayedAngularDOFs().first;
-    const auto& saved = saved_delayed_psi_old[groupset.id];
-    if (not saved.empty() and saved.size() == num_delayed_psi)
-      groupset.angle_agg->SetOldDelayedAngularDOFsFromSTLVector(saved);
-  }
+  bool same_boundary_types = get_boundary_types() == old_boundary_types;
+  mpi_comm.all_reduce(same_boundary_types, mpi::op::logical_and<bool>());
+  if (same_boundary_types)
+    RestoreOldDelayedPsi(groupsets_, saved_delayed_psi_old);
 }
 
 void
 DiscreteOrdinatesProblem::InitializeSourceFunction()
 {
   using namespace std::placeholders;
+  // The emission is solution state, like the flux it comes from: a rebuild keeps it unless the
+  // couplings change.
+  auto annihilations = options_.csda_enabled
+                         ? FindCSDAAnnihilations(GetBlockID2XSMap(), num_groups_)
+                         : std::vector<CSDAAnnihilation>{};
+  if (annihilations != csda_annihilations_ or
+      csda_annihilation_source_.size() != annihilations.size())
+    csda_annihilation_source_.assign(annihilations.size(),
+                                     std::vector<double>(discretization_->GetNumLocalNodes(), 0.0));
+  csda_annihilations_ = std::move(annihilations);
   if (IsTimeDependent())
   {
     auto src_function = std::make_shared<TransientSourceFunction>(*this);
@@ -802,6 +890,41 @@ DiscreteOrdinatesProblem::InitializeSourceFunction()
 }
 
 void
+DiscreteOrdinatesProblem::UpdateCSDAAnnihilationSource(const LBSGroupset& groupset)
+{
+  for (size_t a = 0; a < csda_annihilations_.size(); ++a)
+  {
+    const auto& coupling = csda_annihilations_[a];
+    const auto g_pos = coupling.positron_group;
+    if (g_pos < groupset.first_group or g_pos > groupset.last_group)
+      continue;
+
+    auto& source = csda_annihilation_source_[a];
+    const auto phi = std::as_const(phi_new_local_).Block(flux_moment_layout_.GetGroupBlock(g_pos));
+    for (const auto& cell : grid_->GetLocalCells())
+    {
+      const auto& transport_view = cell_transport_views_[cell->local_id];
+      const auto& stopping_power = block_id_to_xs_map_.at(cell->block_id)->GetStoppingPower();
+      const auto& cutoffs = coupling.material_cutoffs.at(cell->block_id);
+      for (int i = 0; i < transport_view.GetNumNodes(); ++i)
+      {
+        // Positrons leaving each cutoff of the cell's material, two photons each. The problem-wide
+        // block lies in one groupset, so every cutoff group is in the flux block of g_pos.
+        const auto node = discretization_->MapDOFLocal(*cell, i);
+        double emission = 0.0;
+        for (const auto& [g, width] : cutoffs)
+        {
+          const double phi_e = phi_e_new_local_[cell->local_id * num_groups_ + g];
+          emission +=
+            2.0 * stopping_power[g] * (phi[transport_view.MapBlockDOF(i, 0, g)] / width - phi_e);
+        }
+        source[node] = emission;
+      }
+    }
+  }
+}
+
+void
 DiscreteOrdinatesProblem::InitializeFCS()
 {
   CALI_CXX_MARK_SCOPE("InitializeFCS");
@@ -810,83 +933,135 @@ DiscreteOrdinatesProblem::InitializeFCS()
     return;
 
   const auto& file_name = uncollided_flux_file_;
-  log.Log0() << "Reading uncollided flux from \"" << file_name << "\"";
+  log.Log0() << "Checking uncollided flux file \"" << file_name << "\"";
 
   auto data = DiscreteOrdinatesProblemIO::ReadUncollidedFlux(*this, file_name);
   uncollided_source_rate_ = data.source_rate;
   uncollided_outflow_rate_ = data.outflow_rate;
-  uncollided_flux_moments_local_ = std::move(data.local_flux_moments);
-
-  const auto local_unknown_count = uncollided_flux_moments_local_.size();
+  // The sweeps apply no boundary source: the uncollided flux holds the particles that enter through
+  // the boundaries. The steady-state solver passes the first-collision source in the source
+  // moments, see AddFirstCollisionSourceToQMoments.
   options_.use_src_moments = true;
-  if (ext_src_moments_local_.size() != local_unknown_count)
-    ext_src_moments_local_.assign(local_unknown_count, 0.0);
-  first_collision_source_moments_local_.assign(local_unknown_count, 0.0);
 
-  const auto& moment_to_harmonics = groupsets_.front().quadrature->GetMomentToHarmonicsIndexMap();
-  // The first-collision fission source includes delayed production as the transport fission
-  // source does.
-  const bool include_delayed_production = UseDelayedNeutronProduction(*this);
-  for (size_t m = 0; m < num_moments_; ++m)
-  {
-    const auto ell = moment_to_harmonics[m].ell;
-    for (const auto& cell : grid_->GetLocalCells())
-    {
-      const auto num_nodes = discretization_->GetCellNumNodes(*cell);
-      const auto& transport_view = cell_transport_views_[cell->local_id];
-      const auto& xs = transport_view.GetXS();
-      // In adjoint mode the first-collision source of the adjoint uncollided flux uses the
-      // transposed transfer and production matrices, as the adjoint transport sweep does.
-      const bool adjoint = options_.adjoint;
-      const auto& transfer_matrices = xs.GetTransferMatrices(adjoint);
-      for (size_t i = 0; i < num_nodes; ++i)
-      {
-        const auto& phi_unc = uncollided_flux_moments_local_;
-        for (size_t g = 0; g < num_groups_; ++g)
-        {
-          double rhs = 0.0;
-          if (ell < transfer_matrices.size())
-            for (const auto& [_, gp, sigma_sm] : transfer_matrices[ell].Row(g))
-              rhs += sigma_sm * phi_unc[transport_view.MapDOF(i, m, gp)];
-
-          if (ell == 0 and xs.IsFissionable())
-          {
-            const auto& production = xs.GetProductionMatrix(adjoint)[g];
-            for (size_t gp = 0; gp < num_groups_; ++gp)
-              rhs += production[gp] * phi_unc[transport_view.MapDOF(i, m, gp)];
-
-            if (include_delayed_production)
-              for (size_t gp = 0; gp < num_groups_; ++gp)
-                rhs += (adjoint ? ComputeDelayedFissionProduction(xs, gp, g)
-                                : ComputeDelayedFissionProduction(xs, g, gp)) *
-                       phi_unc[transport_view.MapDOF(i, m, gp)];
-          }
-
-          const auto lhs_uk_map = transport_view.MapDOF(i, m, g);
-          first_collision_source_moments_local_[lhs_uk_map] += rhs;
-          ext_src_moments_local_[lhs_uk_map] += rhs;
-        }
-      }
-    }
-  }
-
-  log.Log0() << "Successfully loaded uncollided flux from \"" << file_name
-             << "\" and constructed the first-collision source"
+  log.Log0() << "Successfully checked uncollided flux file \"" << file_name << "\""
              << " (groups=" << data.num_groups << ", max moment order=" << data.max_moment_order
              << ", global cells=" << data.global_cell_count << ")";
+}
+
+void
+DiscreteOrdinatesProblem::AddFirstCollisionSourceToQMoments()
+{
+  if (not HasUncollidedFlux())
+    return;
+  log.Log0() << "Building the first-collision source from \"" << uncollided_flux_file_ << "\"";
+  const auto q = q_moments_local_.Data();
+  DiscreteOrdinatesProblemIO::ReadUncollidedFlux(
+    *this,
+    uncollided_flux_file_,
+    [this, q](const unsigned int moment,
+              const std::uint64_t cell_local_id,
+              const unsigned int node,
+              const std::span<const double> uncollided)
+    {
+      const auto& transport_view = cell_transport_views_[cell_local_id];
+      for (const auto& groupset : groupsets_)
+      {
+        // The groups of a groupset are contiguous at a node and moment.
+        const auto offset = transport_view.MapDOF(node, moment, groupset.first_group);
+        AddFirstCollisionSource(cell_local_id,
+                                moment,
+                                uncollided,
+                                groupset.first_group,
+                                q.subspan(offset, groupset.GetNumGroups()));
+      }
+    });
+}
+
+void
+DiscreteOrdinatesProblem::CheckUncollidedFluxComplete() const
+{
+  OpenSnLogicalErrorIf(uncollided_flux_partial_,
+                       GetName() +
+                         ": an earlier read of the uncollided flux file failed after it "
+                         "had changed some flux moments on rank " +
+                         std::to_string(opensn::mpi_comm.rank()) +
+                         ", so the flux moments are not valid.");
+}
+
+void
+DiscreteOrdinatesProblem::AddUncollidedFluxToPhi(const double sign)
+{
+  // The moments are added as the reader visits them. The flag stays set if a read fails, so that
+  // later calls do not apply the moments again on top of a partial update.
+  uncollided_flux_partial_ = true;
+  const auto phi_new = phi_new_local_.Data();
+  DiscreteOrdinatesProblemIO::ReadUncollidedFlux(
+    *this,
+    uncollided_flux_file_,
+    [this, phi_new, sign](const unsigned int moment,
+                          const std::uint64_t cell_local_id,
+                          const unsigned int node,
+                          const std::span<const double> uncollided)
+    {
+      const auto& transport_view = cell_transport_views_[cell_local_id];
+      for (unsigned int g = 0; g < num_groups_; ++g)
+        phi_new[transport_view.MapDOF(node, moment, g)] += sign * uncollided[g];
+    });
+  uncollided_flux_partial_ = false;
+}
+
+void
+DiscreteOrdinatesProblem::AddFirstCollisionSource(const std::uint64_t cell_local_id,
+                                                  const unsigned int moment,
+                                                  const std::span<const double> uncollided,
+                                                  const unsigned int first_group,
+                                                  const std::span<double> destination) const
+{
+  const auto ell = groupsets_.front().quadrature->GetMomentToHarmonicsIndexMap()[moment].ell;
+  const auto& transport_view = cell_transport_views_[cell_local_id];
+  const auto& xs = transport_view.GetXS();
+  // In adjoint mode the first-collision source of the adjoint uncollided flux uses the transposed
+  // transfer and production matrices, as the adjoint transport sweep does.
+  const bool adjoint = options_.adjoint;
+  const auto& transfer_matrices = xs.GetTransferMatrices(adjoint);
+  const bool fission = ell == 0 and xs.IsFissionable();
+  // The first-collision fission source includes delayed production as the transport fission
+  // source does.
+  const bool delayed = fission and UseDelayedNeutronProduction(*this);
+  for (std::size_t k = 0; k < destination.size(); ++k)
+  {
+    const auto g = first_group + k;
+    double rhs = 0.0;
+    // A material can have more groups than the problem. Omitted groups have no flux.
+    if (ell < transfer_matrices.size())
+      for (const auto& [_, gp, sigma_sm] : transfer_matrices[ell].Row(g))
+        if (gp < num_groups_)
+          rhs += sigma_sm * uncollided[gp];
+
+    if (fission)
+    {
+      const auto& production = xs.GetProductionMatrix(adjoint)[g];
+      for (size_t gp = 0; gp < num_groups_; ++gp)
+        rhs += production[gp] * uncollided[gp];
+
+      if (delayed)
+        for (size_t gp = 0; gp < num_groups_; ++gp)
+          rhs += (adjoint ? ComputeDelayedFissionProduction(xs, gp, g)
+                          : ComputeDelayedFissionProduction(xs, g, gp)) *
+                 uncollided[gp];
+    }
+    destination[k] += rhs;
+  }
 }
 
 bool
 DiscreteOrdinatesProblem::RemoveUncollidedFlux()
 {
+  CheckUncollidedFluxComplete();
   if (not uncollided_flux_applied_)
     return false;
 
-  const auto phi_new = phi_new_local_.Data();
-  OpenSnLogicalErrorIf(phi_new.size() != uncollided_flux_moments_local_.size(),
-                       GetName() + ": uncollided flux-moment size mismatch.");
-  for (size_t i = 0; i < phi_new.size(); ++i)
-    phi_new[i] -= uncollided_flux_moments_local_[i];
+  AddUncollidedFluxToPhi(-1.0);
   uncollided_flux_applied_ = false;
   return true;
 }
@@ -900,17 +1075,22 @@ DiscreteOrdinatesProblem::GetAAHCellSweepData()
   return *aah_cell_sweep_data_;
 }
 
+std::shared_ptr<MassWeightedSourceStorage>
+DiscreteOrdinatesProblem::GetMassWeightedSourceStorage()
+{
+  if (not mass_weighted_source_storage_)
+    mass_weighted_source_storage_ = std::make_shared<MassWeightedSourceStorage>();
+  return mass_weighted_source_storage_;
+}
+
 void
 DiscreteOrdinatesProblem::ComputeFluxFromUncollided()
 {
+  CheckUncollidedFluxComplete();
   if (uncollided_flux_applied_)
     return;
 
-  const auto phi_new = phi_new_local_.Data();
-  OpenSnLogicalErrorIf(phi_new.size() != uncollided_flux_moments_local_.size(),
-                       GetName() + ": uncollided flux-moment size mismatch.");
-  for (size_t i = 0; i < phi_new.size(); ++i)
-    phi_new[i] += uncollided_flux_moments_local_[i];
+  AddUncollidedFluxToPhi(1.0);
   uncollided_flux_applied_ = true;
 }
 
@@ -983,15 +1163,11 @@ DiscreteOrdinatesProblem::PreserveTransportSolveSettings()
   saved.reserve(groupsets_.size());
   for (const auto& groupset : groupsets_)
     saved.emplace_back(groupset.max_iterations, groupset.residual_tolerance);
-  const auto ags_solver = ags_solver_;
-  const unsigned int ags_max_iterations = ags_solver ? ags_solver->GetMaxIterations() : 0;
   return ScopedRestore(
-    [this, saved, ags_solver, ags_max_iterations]
+    [this, saved]
     {
       for (std::size_t gs = 0; gs < saved.size(); ++gs)
         SetWGSSolveSettings(gs, saved[gs].first, saved[gs].second);
-      if (ags_solver)
-        ags_solver->SetMaxIterations(ags_max_iterations);
     });
 }
 
@@ -1025,34 +1201,30 @@ DiscreteOrdinatesProblem::ReconstructAngularFluxFromSteadyState(double reconstru
   const auto phi_old_ref = CopyOf(phi_old_local_.Data());
 
   // Rebuilding the solver schemes resets the lagged angular fluxes. Keep the converged ones.
-  std::vector<std::vector<double>> saved_delayed_psi_old(groupsets_.size());
-  for (size_t gs = 0; gs < groupsets_.size(); ++gs)
-    if (groupsets_[gs].angle_agg)
-      saved_delayed_psi_old[gs] = groupsets_[gs].angle_agg->GetOldDelayedAngularDOFsAsSTLVector();
+  const auto saved_delayed_psi_old = SaveOldDelayedPsi(groupsets_);
 
   // A stored psi is the initial transient state. Rebuilding it from phi with the current operator
   // would not reproduce it (e.g. after an XS change or a 1/k-scaled solve). Reconstruct only if
   // no psi is stored.
+  std::vector<std::vector<double>> saved_psi_new(groupsets_.size());
   double local_psi_sum_sq = 0.0;
-  for (const auto& psi_gs : psi_new_local_)
+  for (size_t gs = 0; gs < groupsets_.size(); ++gs)
+  {
+    saved_psi_new[gs] = psi_new_local_->GetNodalVector(gs);
+    const auto& psi_gs = saved_psi_new[gs];
     local_psi_sum_sq += std::inner_product(psi_gs.begin(), psi_gs.end(), psi_gs.begin(), 0.0);
+  }
   double psi_sum_sq = 0.0;
   mpi_comm.all_reduce(local_psi_sum_sq, psi_sum_sq, mpi::op::sum<double>());
   const bool have_stored_psi = psi_sum_sq > 0.0;
-  const auto saved_psi_new = psi_new_local_;
 
   ReinitializeSolverSchemes();
-  for (size_t gs = 0; gs < groupsets_.size(); ++gs)
-  {
-    auto& angle_agg = groupsets_[gs].angle_agg;
-    if (angle_agg and not saved_delayed_psi_old[gs].empty() and
-        angle_agg->GetOldDelayedAngularDOFsAsSTLVector().size() == saved_delayed_psi_old[gs].size())
-      angle_agg->SetOldDelayedAngularDOFsFromSTLVector(saved_delayed_psi_old[gs]);
-  }
+  RestoreOldDelayedPsi(groupsets_, saved_delayed_psi_old);
 
   if (have_stored_psi)
   {
-    psi_new_local_ = saved_psi_new;
+    for (size_t gs = 0; gs < groupsets_.size(); ++gs)
+      psi_new_local_->SetNodalVector(gs, saved_psi_new[gs]);
     phi_new_local_.Assign(phi_new_ref);
     phi_old_local_.Assign(phi_old_ref);
     return;
@@ -1168,7 +1340,8 @@ DiscreteOrdinatesProblem::ReconstructAngularFluxFromSteadyState(double reconstru
     const auto& view = cell_transport_views_[cell->local_id];
     for (const auto& groupset : groupsets_)
     {
-      auto& psi = psi_new_local_[groupset.id];
+      auto& psi = *psi_new_local_;
+      const auto gs = groupset.id;
       const auto& quad = *groupset.quadrature;
       const auto num_groups = groupset.GetNumGroups();
       const double weight_sum = quad.GetWeightSum();
@@ -1179,17 +1352,13 @@ DiscreteOrdinatesProblem::ReconstructAngularFluxFromSteadyState(double reconstru
           const double target = phi_new_ref[view.MapDOF(i, 0, groupset.first_group + g)];
           double reconstructed = 0.0;
           for (size_t n = 0; n < quad.GetNumAngles(); ++n)
-          {
-            const auto dof = discretization_->MapDOFLocal(*cell, i, groupset.psi_uk_man_, n, g);
-            reconstructed += quad.GetWeight(n) * psi[dof];
-          }
+            reconstructed += quad.GetWeight(n) * psi.Get(cell->local_id, n, gs, g, i);
           local_max_correction = std::max(local_max_correction, std::abs(target - reconstructed));
           local_max_phi = std::max(local_max_phi, std::abs(target));
           const double scale = reconstructed != 0.0 ? target / reconstructed : 0.0;
           for (size_t n = 0; n < quad.GetNumAngles(); ++n)
           {
-            const auto dof = discretization_->MapDOFLocal(*cell, i, groupset.psi_uk_man_, n, g);
-            auto& value = psi[dof];
+            auto& value = psi.Get(cell->local_id, n, gs, g, i);
             value = std::isfinite(scale) and scale > 0.0 ? value * scale : target / weight_sum;
           }
         }
@@ -1218,7 +1387,7 @@ void
 DiscreteOrdinatesProblem::ResetMode(SweepChunkMode target_mode, double reconstruction_keff)
 {
   OpenSnInvalidArgumentIf(target_mode == SweepChunkMode::DEFAULT,
-                          GetName() + ": target mode cannot be SweepChunkMode::Default.");
+                          GetName() + ": The target sweep chunk mode cannot be the default mode.");
 
   // Current configured sweep mode (or Default if no explicit mode has been selected yet).
   const auto active_mode = sweep_chunk_mode_.value_or(SweepChunkMode::DEFAULT);
@@ -1277,6 +1446,308 @@ DiscreteOrdinatesProblem::ComputeDSATimeAbsorptionScale() const
   return IsTimeDependent() ? 1.0 / (GetTheta() * GetTimeStep()) : 0.0;
 }
 
+std::vector<double>
+DiscreteOrdinatesProblem::GetDSADiffusionCoefficient(const MultiGroupXS& xs) const
+{
+  auto diffusion_coeff = xs.GetDiffusionCoefficient(options_.adjoint);
+  const auto it = dsa_void_length_.find(&xs);
+  if (it == dsa_void_length_.end())
+    return diffusion_coeff;
+  // The void groups are taken from the current cross sections, which can change in place.
+  const auto& sigma_tr = xs.GetSigmaTransport(options_.adjoint);
+  for (size_t g = 0; g < diffusion_coeff.size(); ++g)
+    if (std::fabs(sigma_tr[g]) < options_.dsa_void_sigma_tr)
+      diffusion_coeff[g] = it->second;
+  return diffusion_coeff;
+}
+
+void
+DiscreteOrdinatesProblem::BuildDSAVoidDiffusionCoefficients()
+{
+  dsa_void_length_.clear();
+
+  // The materials, numbered in the order of their first block id so that every rank agrees.
+  std::vector<const MultiGroupXS*> materials;
+  std::map<unsigned int, size_t> block_material;
+  for (const auto& [block_id, xs] : block_id_to_xs_map_)
+  {
+    const auto it = std::find(materials.begin(), materials.end(), xs.get());
+    block_material[block_id] = static_cast<size_t>(it - materials.begin());
+    if (it == materials.end())
+      materials.push_back(xs.get());
+  }
+
+  const size_t num_materials = materials.size();
+  const double sigma_tr_min = options_.dsa_void_sigma_tr;
+  std::vector<char> has_void_group(num_materials, 0);
+  for (size_t m = 0; m < num_materials; ++m)
+    for (const double sigma_tr : materials[m]->GetSigmaTransport(options_.adjoint))
+      if (std::fabs(sigma_tr) < sigma_tr_min)
+        has_void_group[m] = 1;
+  // Every rank has the same materials, so every rank returns here or none does.
+  if (std::none_of(has_void_group.begin(), has_void_group.end(), [](char v) { return v != 0; }))
+    return;
+
+  // Connected regions of the cells of each void material. Two cells of the same material that
+  // share a face are in the same region. A region is labeled with the smallest global id of its
+  // cells. The local cells are joined first, and the labels then cross partition boundaries, one
+  // partition per round, until no label changes on any rank.
+  const auto& local_cells = grid_->GetLocalCells();
+  const auto material_of = [&](const Cell& cell) { return block_material.at(cell.block_id); };
+  const auto is_void_cell = [&](const Cell& cell)
+  { return has_void_group[material_of(cell)] != 0; };
+
+  std::vector<std::uint32_t> parent(local_cells.size());
+  std::iota(parent.begin(), parent.end(), 0);
+  const auto find = [&parent](std::uint32_t i)
+  {
+    while (parent[i] != i)
+    {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+
+  // Faces to a ghost cell of the same material: (local cell id, ghost global id). The local cells
+  // that the partition of each such ghost needs the labels of.
+  std::vector<std::pair<std::uint32_t, uint64_t>> ghost_links;
+  std::map<int, std::set<std::uint32_t>> cells_to_send;
+  for (const auto& cell : local_cells)
+  {
+    if (not is_void_cell(*cell))
+      continue;
+    const size_t m = material_of(*cell);
+    for (const auto& face : cell->faces)
+    {
+      if (not face.has_neighbor)
+        continue;
+      const auto& neighbor = grid_->GetGlobalCell(face.neighbor_id);
+      if (material_of(neighbor) != m)
+        continue;
+      if (grid_->IsCellLocal(face.neighbor_id))
+      {
+        const auto a = find(cell->local_id);
+        const auto b = find(neighbor.local_id);
+        if (a != b)
+          parent[std::max(a, b)] = std::min(a, b);
+      }
+      else
+      {
+        ghost_links.emplace_back(cell->local_id, face.neighbor_id);
+        cells_to_send[neighbor.partition_id].insert(cell->local_id);
+      }
+    }
+  }
+
+  std::vector<uint64_t> label(local_cells.size(), std::numeric_limits<uint64_t>::max());
+  for (const auto& cell : local_cells)
+    if (is_void_cell(*cell))
+    {
+      auto& root_label = label[find(cell->local_id)];
+      root_label = std::min(root_label, cell->global_id);
+    }
+
+  // The number of rounds grows with the number of partitions that a region crosses, so the rounds
+  // exchange labels only with the neighboring partitions. One exchange of global ids first tells
+  // each partition which ghost cells the labels from each neighbor belong to, in the order they
+  // are sent.
+  std::map<int, std::vector<uint64_t>> ids_to_send;
+  for (const auto& [partition, cell_ids] : cells_to_send)
+    for (const auto local_id : cell_ids)
+      ids_to_send[partition].push_back(local_cells[local_id]->global_id);
+  const auto ids_to_receive = MapAllToAll(ids_to_send);
+  std::unordered_map<uint64_t, size_t> ghost_slot;
+  std::vector<std::pair<int, size_t>> receive_ranges; // (partition, offset)
+  size_t num_received = 0;
+  for (const auto& [partition, ids] : ids_to_receive)
+  {
+    receive_ranges.emplace_back(static_cast<int>(partition), num_received);
+    for (const auto id : ids)
+      ghost_slot.emplace(id, num_received++);
+  }
+  // Every same-material face to a ghost cell has a matching face on the ghost's partition, which
+  // therefore sends the ghost's label. The check is agreed on by all ranks, so that none of them
+  // is left waiting in the rounds below.
+  std::vector<std::pair<std::uint32_t, size_t>> ghost_link_slots;
+  ghost_link_slots.reserve(ghost_links.size());
+  int missing_ghost = 0;
+  for (const auto& [local_id, ghost_id] : ghost_links)
+  {
+    const auto it = ghost_slot.find(ghost_id);
+    if (it == ghost_slot.end())
+      missing_ghost = 1;
+    else
+      ghost_link_slots.emplace_back(local_id, it->second);
+  }
+  int any_missing_ghost = 0;
+  mpi_comm.all_reduce(missing_ghost, any_missing_ghost, mpi::op::max<int>());
+  OpenSnLogicalErrorIf(any_missing_ghost != 0,
+                       GetName() +
+                         ": DSA void diffusion: a partition received no label for a ghost cell of "
+                         "a void region. The face neighbors of the mesh are not symmetric.");
+
+  const mpi::Tag label_tag(0);
+  std::vector<uint64_t> ghost_labels(num_received);
+  std::map<int, std::vector<uint64_t>> labels_to_send;
+  std::vector<mpi::Request> requests;
+  while (true)
+  {
+    requests.clear();
+    for (size_t r = 0; r < receive_ranges.size(); ++r)
+    {
+      const auto [partition, offset] = receive_ranges[r];
+      const size_t end =
+        r + 1 < receive_ranges.size() ? receive_ranges[r + 1].second : ghost_labels.size();
+      requests.push_back(mpi_comm.irecv(
+        partition, label_tag, ghost_labels.data() + offset, static_cast<int>(end - offset)));
+    }
+    for (const auto& [partition, cell_ids] : cells_to_send)
+    {
+      auto& labels = labels_to_send[partition];
+      labels.clear();
+      for (const auto local_id : cell_ids)
+        labels.push_back(label[find(local_id)]);
+      requests.push_back(mpi_comm.isend(partition, label_tag, labels));
+    }
+    mpi::wait_all(requests);
+
+    int changed = 0;
+    for (const auto& [local_id, slot] : ghost_link_slots)
+    {
+      auto& root_label = label[find(local_id)];
+      const auto received = ghost_labels[slot];
+      if (received < root_label)
+      {
+        root_label = received;
+        changed = 1;
+      }
+    }
+    int any_changed = 0;
+    mpi_comm.all_reduce(changed, any_changed, mpi::op::max<int>());
+    if (any_changed == 0)
+      break;
+  }
+
+  // Volume of each region, and the area of its faces that border another material or a boundary
+  // that is not reflecting. Each rank adds the faces of its own cells, so every face of a material
+  // interface is counted once for each side. The unit integrals carry the radial weight of the
+  // coordinate system in both measures (the cell volume and face area of the mesh do not agree in
+  // 1D spherical geometry), so V / S is the physical ratio in every geometry.
+  const auto& unit_cell_matrices = GetUnitCellMatrices();
+  std::map<uint64_t, std::array<double, 3>> local_regions; // label -> (material, V, S)
+  for (const auto& cell : local_cells)
+  {
+    if (not is_void_cell(*cell))
+      continue;
+    const size_t m = material_of(*cell);
+    auto& region = local_regions
+                     .try_emplace(label[find(cell->local_id)],
+                                  std::array<double, 3>{static_cast<double>(m), 0.0, 0.0})
+                     .first->second;
+    const auto& cell_matrices = unit_cell_matrices[cell->local_id];
+    const size_t num_nodes = discretization_->GetCellMapping(*cell).GetNumNodes();
+    for (size_t i = 0; i < num_nodes; ++i)
+      region[1] += cell_matrices.intV_shapeI(i);
+    for (size_t f = 0; f < cell->faces.size(); ++f)
+    {
+      const auto& face = cell->faces[f];
+      bool wall = false;
+      if (face.has_neighbor)
+        wall = material_of(grid_->GetGlobalCell(face.neighbor_id)) != m;
+      else
+      {
+        const auto it = sweep_boundaries_.find(face.neighbor_id);
+        wall = it == sweep_boundaries_.end() or not it->second->IsReflecting();
+      }
+      if (wall)
+        for (size_t i = 0; i < num_nodes; ++i)
+          region[2] += cell_matrices.intS_shapeI[f](i);
+    }
+  }
+
+  // The parts of each region go to one rank, its owner, which adds them in rank order. Only the
+  // number of regions and the extreme V / S of each material are then reduced over all ranks. The
+  // labels are mixed (splitmix64 finalizer) before they are mapped to a rank, because the labels of
+  // regularly placed regions on a structured mesh can share a stride with the number of ranks.
+  const auto num_ranks = static_cast<uint64_t>(mpi_comm.size());
+  const auto owner_of = [num_ranks](uint64_t x)
+  {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27U)) * 0x94d049bb133111ebULL;
+    x ^= x >> 31U;
+    return static_cast<int>(x % num_ranks);
+  };
+  std::map<int, std::vector<uint64_t>> labels_to_owner;
+  std::map<int, std::vector<double>> values_to_owner;
+  for (const auto& [region_label, values] : local_regions)
+  {
+    const auto owner = owner_of(region_label);
+    labels_to_owner[owner].push_back(region_label);
+    auto& owner_values = values_to_owner[owner];
+    owner_values.insert(owner_values.end(), values.begin(), values.end());
+  }
+  const auto received_labels = MapAllToAll(labels_to_owner);
+  const auto received_values = MapAllToAll(values_to_owner);
+  std::map<uint64_t, std::array<double, 3>> regions;
+  for (const auto& [rank, labels] : received_labels)
+  {
+    const auto& values = received_values.at(rank);
+    for (size_t i = 0; i < labels.size(); ++i)
+    {
+      auto& region = regions.try_emplace(labels[i], std::array<double, 3>{values[3 * i], 0.0, 0.0})
+                       .first->second;
+      region[1] += values[3 * i + 1];
+      region[2] += values[3 * i + 2];
+    }
+  }
+
+  // A material uses the largest V / S of its regions in all of them. A D well below a region's own
+  // V / S can make the iteration diverge, while a larger D only slows it, so the smaller regions of
+  // the material get a larger D rather than the large ones a smaller one.
+  // Regions without walls (bounded only by reflecting boundaries) are ignored, and a material
+  // whose regions all lack walls keeps its own D.
+  std::vector<size_t> local_num_regions(num_materials, 0);
+  std::vector<double> local_min_length(num_materials, std::numeric_limits<double>::max());
+  std::vector<double> local_max_length(num_materials, 0.0);
+  for (const auto& [region_label, region] : regions)
+  {
+    if (region[2] <= 0.0)
+      continue;
+    const auto m = static_cast<size_t>(region[0]);
+    const double length = region[1] / region[2];
+    ++local_num_regions[m];
+    local_min_length[m] = std::min(local_min_length[m], length);
+    local_max_length[m] = std::max(local_max_length[m], length);
+  }
+  std::vector<size_t> num_regions(num_materials, 0);
+  std::vector<double> min_length(num_materials, 0.0);
+  std::vector<double> max_length(num_materials, 0.0);
+  const auto count = static_cast<int>(num_materials);
+  mpi_comm.all_reduce(local_num_regions.data(), count, num_regions.data(), mpi::op::sum<size_t>());
+  mpi_comm.all_reduce(local_min_length.data(), count, min_length.data(), mpi::op::min<double>());
+  mpi_comm.all_reduce(local_max_length.data(), count, max_length.data(), mpi::op::max<double>());
+
+  for (size_t m = 0; m < num_materials; ++m)
+  {
+    if (has_void_group[m] == 0 or num_regions[m] == 0)
+      continue;
+    const auto& xs = *materials[m];
+    const double length = max_length[m];
+    const auto& sigma_tr = xs.GetSigmaTransport(options_.adjoint);
+    const auto num_void_groups =
+      std::count_if(sigma_tr.begin(),
+                    sigma_tr.end(),
+                    [sigma_tr_min](double value) { return std::fabs(value) < sigma_tr_min; });
+    log.Log0Verbose1() << "DSA void diffusion: material " << m << " (" << num_regions[m]
+                       << " regions, V / S from " << min_length[m] << " to " << max_length[m]
+                       << ") uses D = " << length << " in " << num_void_groups
+                       << " groups with sigma_tr below " << sigma_tr_min;
+    dsa_void_length_.emplace(&xs, length);
+  }
+}
+
 void
 DiscreteOrdinatesProblem::UpdateDSATimeAbsorption()
 {
@@ -1310,43 +1781,40 @@ DiscreteOrdinatesProblem::UpdateDSATimeAbsorption()
 void
 DiscreteOrdinatesProblem::UpdateAngularFluxStorage()
 {
-  psi_new_local_.resize(groupsets_.size());
-  psi_old_local_.resize(groupsets_.size());
+  // Before BuildRuntimeData has built the storage and the angle sets there is nothing to do.
+  if (not psi_new_local_ or
+      std::any_of(groupsets_.begin(),
+                  groupsets_.end(),
+                  [](const LBSGroupset& groupset) { return groupset.angle_agg == nullptr; }))
+    return;
 
-  const bool save_old =
+  // Keeps the stored values if the angle sets were reordered.
+  psi_new_local_->Configure(*grid_, *discretization_, groupsets_);
+
+  // Time-dependent sweeps read psi^n from the angular flux.
+  const bool time_dependent =
     (sweep_chunk_mode_.value_or(SweepChunkMode::DEFAULT) == SweepChunkMode::TIME_DEPENDENT);
 
-  for (auto& groupset : groupsets_)
+  for (const auto& groupset : groupsets_)
   {
-    const size_t num_ang_unknowns = discretization_->GetNumLocalDOFs(groupset.psi_uk_man_);
-
-    auto& psi_new = psi_new_local_.at(groupset.id);
-    auto& psi_old = psi_old_local_.at(groupset.id);
-
+    const auto gs = groupset.id;
     // Deterministic sweeps rebuild their destinations from the stored angular flux. Device sweeps
     // copy it to the host with the other sweep results.
-    // A reallocated or released angular flux no longer has the recorded boundary inflow.
-    if (options_.save_angular_flux or save_old or options_.deterministic_sweeps)
+    // A newly allocated or released angular flux no longer has the recorded boundary inflow.
+    if (options_.save_angular_flux or time_dependent or options_.deterministic_sweeps)
     {
-      if (psi_new.size() != num_ang_unknowns)
+      if (not psi_new_local_->IsAllocated(gs))
       {
-        psi_new.assign(num_ang_unknowns, 0.0);
+        psi_new_local_->Allocate(gs);
         ClearBoundaryInflow();
       }
     }
     else
     {
-      std::vector<double>().swap(psi_new);
+      psi_new_local_->Release(gs);
       ClearBoundaryInflow();
+      angular_flux_mixed_ = false;
     }
-
-    if (save_old)
-    {
-      if (psi_old.size() != num_ang_unknowns)
-        psi_old.assign(num_ang_unknowns, 0.0);
-    }
-    else
-      std::vector<double>().swap(psi_old);
   }
 }
 
@@ -1390,13 +1858,13 @@ DiscreteOrdinatesProblem::TransformAdjointSolutionOrientation()
     int gs = groupset.id;
 
     // Angular flux info
-    auto& psi = psi_new_local_[gs];
-    const auto& uk_man = groupset.psi_uk_man_;
+    auto& psi = *psi_new_local_;
+    const bool have_psi = psi.IsAllocated(gs);
 
     // Build reversed angle mapping. The angular flux is stored for save_angular_flux and for
     // deterministic sweeps.
     std::map<std::size_t, std::size_t> reversed_angle_map;
-    if (not psi.empty())
+    if (have_psi)
     {
       const auto opposite = groupset.quadrature->MapOppositeDirections();
       for (std::size_t idir = 0; idir < opposite.size(); ++idir)
@@ -1412,17 +1880,12 @@ DiscreteOrdinatesProblem::TransformAdjointSolutionOrientation()
       for (int i = 0; i < transport_view.GetNumNodes(); ++i)
       {
         // Reorient angular flux
-        if (not psi.empty())
+        if (have_psi)
         {
           for (const auto& [idir, jdir] : reversed_angle_map)
-          {
-            const auto dof_map =
-              std::make_pair(discretization_->MapDOFLocal(*cell, i, uk_man, idir, 0),
-                             discretization_->MapDOFLocal(*cell, i, uk_man, jdir, 0));
-
-            for (size_t gsg = 0; gsg < num_gs_groups; ++gsg)
-              std::swap(psi[dof_map.first + gsg], psi[dof_map.second + gsg]);
-          }
+            for (unsigned int gsg = 0; gsg < num_gs_groups; ++gsg)
+              std::swap(psi.Get(cell->local_id, idir, gs, gsg, i),
+                        psi.Get(cell->local_id, jdir, gs, gsg, i));
         }
       } // for node i
     } // for cell
@@ -1434,10 +1897,18 @@ void
 DiscreteOrdinatesProblem::RecordBoundaryInflow()
 {
   ClearBoundaryInflow();
-  if (std::any_of(psi_new_local_.begin(),
-                  psi_new_local_.end(),
-                  [](const std::vector<double>& psi) { return psi.empty(); }))
+  angular_flux_mixed_ = false;
+  // A time step records at t^{n+theta} and stores psi^{n+1}.
+  boundary_inflow_at_solution_time_ = not IsTimeDependent() or theta_ == 1.0;
+  if (not psi_new_local_)
     return;
+  for (size_t gs = 0; gs < groupsets_.size(); ++gs)
+    if (not psi_new_local_->IsAllocated(gs))
+      return;
+
+  // The boundary types the solve used, which boundary options set later do not change.
+  for (const auto& [bid, boundary] : sweep_boundaries_)
+    boundary_inflow_types_[bid] = boundary->GetType();
 
   std::size_t num_slots = 0;
   for (const auto& cell : grid_->GetLocalCells())
@@ -1456,10 +1927,9 @@ DiscreteOrdinatesProblem::RecordBoundaryInflow()
   {
     const auto gs = groupset.id;
     const auto& quadrature = *groupset.quadrature;
-    const auto& uk_man = groupset.psi_uk_man_;
     const auto num_dirs = quadrature.GetNumAngles();
     const auto num_gs_groups = groupset.GetNumGroups();
-    const auto& psi = psi_new_local_[gs];
+    const auto& psi = *psi_new_local_;
     auto& inflow = boundary_inflow_[gs];
     inflow.assign(num_slots * num_dirs * num_gs_groups, 0.0);
 
@@ -1474,8 +1944,11 @@ DiscreteOrdinatesProblem::RecordBoundaryInflow()
           continue;
         const auto bid = face.neighbor_id;
         auto& boundary = *sweep_boundaries_.at(bid);
+        // After a time step with theta < 1, psi holds psi^{n+1}, while the sweeps used the
+        // reflection of psi^{n+theta}. The reflecting boundary still holds that, as it does a
+        // boundary source, so it is read like one.
         const std::vector<std::uint32_t>* reflected = nullptr;
-        if (boundary.IsReflecting())
+        if (boundary.IsReflecting() and boundary_inflow_at_solution_time_)
         {
           auto [it, inserted] = reflected_maps.try_emplace(bid);
           if (inserted)
@@ -1503,11 +1976,10 @@ DiscreteOrdinatesProblem::RecordBoundaryInflow()
             for (unsigned int g = 0; g < num_gs_groups; ++g)
             {
               if (reflected != nullptr)
-                inflow[base + g] =
-                  psi[discretization_->MapDOFLocal(*cell, i, uk_man, (*reflected)[d], g)];
+                inflow[base + g] = psi.Get(cell->local_id, (*reflected)[d], gs, g, i);
               // With source moments the sweep does not apply the incoming flux of the other
               // boundaries, so the solve used zero.
-              else if (options_.use_src_moments)
+              else if (options_.use_src_moments and not boundary.IsReflecting())
                 inflow[base + g] = 0.0;
               else
               {
@@ -1527,6 +1999,18 @@ DiscreteOrdinatesProblem::ClearBoundaryInflow()
 {
   boundary_inflow_slots_.clear();
   boundary_inflow_.clear();
+  boundary_inflow_types_.clear();
+}
+
+LBSBoundaryType
+DiscreteOrdinatesProblem::GetBoundaryInflowType(const uint64_t boundary_id) const
+{
+  OpenSnLogicalErrorIf(not HasBoundaryInflow(), "No boundary inflow has been recorded.");
+  const auto it = boundary_inflow_types_.find(boundary_id);
+  OpenSnLogicalErrorIf(it == boundary_inflow_types_.end(),
+                       "No boundary inflow has been recorded for boundary " +
+                         std::to_string(boundary_id) + ".");
+  return it->second;
 }
 
 double
@@ -1566,17 +2050,31 @@ void
 DiscreteOrdinatesProblem::CopyPhiAndOutflowBackToHost(std::size_t /*flux_block*/)
 {
 }
+
+double*
+DiscreteOrdinatesProblem::GetPhiBlockDevicePtr(std::size_t /*flux_block*/)
+{
+  return nullptr;
+}
 #endif
 
 void
 DiscreteOrdinatesProblem::ZeroPsi()
 {
   ClearBoundaryInflow();
-  for (auto& psi : psi_new_local_)
-    psi.assign(psi.size(), 0.0);
+  angular_flux_mixed_ = false;
+  if (not psi_new_local_)
+    return;
+  for (size_t gs = 0; gs < psi_new_local_->GetNumGroupsets(); ++gs)
+    psi_new_local_->Zero(gs);
+}
 
-  for (auto& psi : psi_old_local_)
-    psi.assign(psi.size(), 0.0);
+void
+DiscreteOrdinatesProblem::ZeroIncomingDelayedPsi()
+{
+  for (auto& groupset : groupsets_)
+    if (groupset.angle_agg)
+      groupset.angle_agg->ZeroIncomingDelayedPsi();
 }
 
 void
@@ -1585,36 +2083,82 @@ DiscreteOrdinatesProblem::ResetDerivedSolutionVectors()
   adjoint_solution_reoriented_ = false;
   ZeroPsi();
   ZeroPhiE();
-  for (auto& groupset : groupsets_)
-    if (groupset.angle_agg)
-      groupset.angle_agg->ZeroIncomingDelayedPsi();
-}
-
-void
-DiscreteOrdinatesProblem::UpdatePsiOld()
-{
-  for (size_t gs = 0; gs < psi_new_local_.size(); ++gs)
-  {
-    assert(psi_old_local_[gs].size() == psi_new_local_[gs].size());
-    std::copy(psi_new_local_[gs].begin(), psi_new_local_[gs].end(), psi_old_local_[gs].begin());
-  }
+  for (auto& source : csda_annihilation_source_)
+    std::fill(source.begin(), source.end(), 0.0);
+  ZeroIncomingDelayedPsi();
 }
 
 bool
 DiscreteOrdinatesProblem::ReadProblemRestartData(hid_t file_id,
                                                  bool allow_transient_initialization_from_steady,
-                                                 bool repartitioned)
+                                                 bool repartitioned,
+                                                 std::optional<bool> layout)
 {
   // The loaded angular flux has no record of the boundary inflow of the solve that produced it.
   ClearBoundaryInflow();
-  return DiscreteOrdinatesProblemIO::ReadRestartData(
-    *this, file_id, allow_transient_initialization_from_steady, repartitioned);
+  restart_replaced_angular_flux_ = false;
+  bool angular_flux_replaced = false;
+  const bool success =
+    DiscreteOrdinatesProblemIO::ReadRestartData(*this,
+                                                file_id,
+                                                allow_transient_initialization_from_steady,
+                                                repartitioned,
+                                                angular_flux_replaced,
+                                                layout);
+  // The ranks agree on it in the reader. RestartDataRead() acts on it once the rest of the restart,
+  // the solver's restart data included, has been read on every rank.
+  restart_replaced_angular_flux_ = angular_flux_replaced;
+  return success;
+}
+
+std::vector<LBSProblem::RestartCellwiseVector>
+DiscreteOrdinatesProblem::GetRestartCellwiseVectors()
+{
+  // Only the sweep computes these, so the flux moments do not determine them. The balances, the
+  // CSDA field functions, and the source moments use them.
+  // Every rank must list the same datasets, so the slope follows csda_enabled, which allocates it,
+  // and not the local size.
+  std::vector<RestartCellwiseVector> vectors;
+  if (options_.csda_enabled)
+    vectors.push_back({"csda_energy_slope", phi_e_new_local_, num_groups_, false});
+  for (size_t a = 0; a < csda_annihilation_source_.size(); ++a)
+    vectors.push_back(
+      {"csda_annihilation_source" + std::to_string(a), csda_annihilation_source_[a], 1, true});
+  return vectors;
+}
+
+void
+DiscreteOrdinatesProblem::RestartDataRead()
+{
+  if (std::exchange(restart_replaced_angular_flux_, false))
+    angular_flux_mixed_ = false;
 }
 
 bool
 DiscreteOrdinatesProblem::WriteProblemRestartData(hid_t file_id) const
 {
   return DiscreteOrdinatesProblemIO::WriteRestartData(*this, file_id);
+}
+
+bool
+DiscreteOrdinatesProblem::IsAngularFluxMixedOnAnyRank() const
+{
+  bool mixed = angular_flux_mixed_;
+  opensn::mpi_comm.all_reduce(mixed, mpi::op::logical_or<bool>());
+  return mixed;
+}
+
+void
+DiscreteOrdinatesProblem::CheckRestartWritable() const
+{
+  // Collective, so that every rank refuses the write when a failed step marked any of them.
+  OpenSnLogicalErrorIf(IsAngularFluxMixedOnAnyRank(),
+                       GetName() + ": a time step failed while it overwrote the stored angular "
+                                   "flux with the state at the end of the step, so the angular "
+                                   "flux mixes two time levels and is not written to a restart. "
+                                   "Replace the state first, for example with "
+                                   "TransientSolver.Initialize() and initial_state=\"zero\" or "
+                                   "restart data.");
 }
 
 BalanceTable

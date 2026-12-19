@@ -11,13 +11,12 @@ from mpi4py import MPI
 rank = MPI.COMM_WORLD.rank
 barrier = MPI.COMM_WORLD.Barrier
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
-    from pyopensn.post import CrossSectionSensitivityPostprocessor
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
+from pyopensn.post import CrossSectionSensitivityPostprocessor
 
 
 def remove_rank_file(prefix):
@@ -91,7 +90,7 @@ if __name__ == "__main__":
         adjoint_flux_moments=adj_phi_prefix,
     )
     production_pp.Execute()
-    production_pp.ApplyKEigenvalueScaling(k_eff)
+    production_pp.ApplyKEigenvalueScaling(k_eff=k_eff)
     production_sens = production_pp.GetValue()[0][0]
     production_err = abs(production_sens - analytic_production_sens)
 

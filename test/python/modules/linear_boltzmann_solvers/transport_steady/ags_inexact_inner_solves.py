@@ -15,6 +15,9 @@ Checks:
   AGS_INEXACT_GMRES_MAX_ERR, AGS_INEXACT_RICHARDSON_MAX_ERR: max |phi / phi_exact - 1|.
 """
 
+# The uniform group balance gives zero relative error at convergence. The 1e-10 limit allows for
+# iteration and roundoff errors.
+
 import os
 import sys
 
@@ -28,15 +31,14 @@ def MPIBarrier():
     MPI.COMM_WORLD.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 SIGMA_T = [1.0, 1.0, 1.0]
 TRANSFER = [[0.5, 0.2, 0.1], [0.2, 0.5, 0.2], [0.1, 0.2, 0.6]]  # TRANSFER[g_to][g_from]
@@ -74,11 +76,12 @@ def solve(xs, method):
         volumetric_sources=[VolumetricSource(block_ids=[0], group_strength=Q)],
         boundary_conditions=[{"name": name, "type": "reflecting"}
                              for name in ("xmin", "xmax", "ymin", "ymax")],
-        options={"verbose_inner_iterations": False, "max_ags_iterations": 2000,
-                 "ags_tolerance": 1.0e-12},
+        options={"verbose_inner_iterations": False},
         sweep_type=globals().get("sweep_type", "AAH"),
     )
-    solver = SteadyStateSourceSolver(problem=problem)
+    solver = SteadyStateSourceSolver(
+        problem=problem, max_ags_iterations=2000, ags_tolerance=1.0e-12
+    )
     solver.Initialize()
     solver.Execute()
     error = 0.0

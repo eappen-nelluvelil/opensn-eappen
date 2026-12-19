@@ -173,7 +173,8 @@ The most important constructor inputs are:
 * ``boundary_conditions``: defines vacuum, reflecting, isotropic, or arbitrary
   inflow boundaries
 * ``options``: controls restart behavior, verbosity, precursor usage, angular
-  flux storage, AGS behavior, and other global settings
+  flux storage, and other global settings. The across-groupset (AGS) controls
+  are solver parameters, not problem options.
 
 Problem options available in Python include:
 
@@ -192,17 +193,18 @@ Problem options available in Python include:
 * ``adjoint``
 * ``verbose_inner_iterations``
 * ``verbose_outer_iterations``
-* ``max_ags_iterations``
-* ``ags_tolerance``
-* ``ags_convergence_check``
-* ``ags_groupset_order``
+* ``dsa_void_sigma_tr`` (see :doc:`iterative_methods`)
 * ``field_function_prefix_option``
 * ``field_function_prefix``
 * ``fused_aao_sweep`` and ``fused_aao_lanes`` for GPU ``"AAH"`` sweeps (see
   :doc:`discrete_ordinates_problems`)
+* ``sweep_setup_threads`` for sweep ordering and supported FLUDS setup (see
+  :doc:`discrete_ordinates_problems`)
 
 ``use_precursors`` controls whether delayed-neutron precursor treatment is kept
-active for the problem. The default is ``True``. This should usually stay
+active for the problem. When it is not given, it is ``True`` if the active
+cross-section map has a fissionable material and ``False`` otherwise, and each
+:py:meth:`SetXSMap` call re-evaluates it. This should usually stay
 enabled for transient and k-eigen workflows unless you explicitly want a
 prompt-only model. With ``use_precursors=False``, delayed neutrons are omitted
 from steady-state and k-eigenvalue solves as well as from transients, which
@@ -231,14 +233,51 @@ Current steady-state restart files store cell IDs, node coordinates, and
 cellwise flux moments and precursor values. They can be read with a different
 MPI rank count or mesh partition, provided the mesh, discretization, groups,
 moments, and adjoint mode are compatible. This also applies when a steady-state
-restart supplies a transient initial condition.
+restart supplies a transient initial condition. With a different rank count or
+partition, the reader does not load the saved angular flux or the delayed
+angular flux. A transient that starts from such a restart reconstructs its
+angular state from the flux moments. Keep the original rank count and partition
+to reuse the saved angular state when ``save_angular_flux`` is enabled.
+
+The ``moment_harmonics`` dataset lists the degree and order of each moment.
+The reader matches harmonics by these labels, including the previous time
+level of a BDF2 restart. The same set of harmonics can appear in a different
+order. Older files without labels require the original moment order.
 
 Full transient restarts also contain local and delayed angular-flux state
 whose layout depends on the sweep decomposition. Read such a restart with
 the same MPI rank count and partition used to write it. Restart files in
 the legacy rank-local format have the same restriction.
 
-The ``use_precursors`` setting is treated as user intent and persists across later
+A steady solve can use the saved moments as an initial guess with a
+different quadrature or groupset partition. If the stored angular layout
+does not match, the reader warns and clears both local and lagged angular
+flux for all groupsets. If only some writer files with angular data for
+a groupset match its layout, the reader rejects the inconsistent restart.
+A delayed-flux dataset in a file with angular metadata must also have
+its layout fingerprint.
+
+When reusing saved angular flux, use the same groupset energy ranges,
+ordered directions and quadrature weights. Two rules with the same number
+of angles can assign different directions to the stored values. This also
+applies to a steady restart that supplies angular flux to a transient.
+For a new quadrature, write a steady initial condition with both
+``write_angular_flux_to_restart`` and ``write_delayed_psi_to_restart``
+disabled so the transient reconstructs its angular state from moments.
+Reconstruction preserves the saved scalar flux. The angular distribution
+and its higher moments are approximate and can change with the rule.
+
+Restart files with angular data record the groupset count in
+``psi_num_groupsets``. For each stored groupset, the
+``psi_first_group_gsN`` and ``psi_last_group_gsN`` attributes give the
+inclusive group range, where ``N`` is the zero-based groupset index.
+The rank-local ``psi_quadrature_gsN`` dataset contains four doubles per
+direction in angular-flux order, the three unit-vector components followed
+by the normalized weight. The reader warns when an older file lacks this
+information. For such files, check the quadrature against the original
+input before continuing.
+
+A given ``use_precursors`` value is treated as user intent and persists across later
 :py:meth:`SetXSMap` calls, even if the current cross-section map temporarily has
 no precursor-bearing material. If cross sections are swapped, existing
 precursor concentrations are remapped by spatial node and precursor-family
@@ -247,7 +286,10 @@ apply from the next step on. New families start at zero and removed families are
 discarded. The warning reports the global sum of the absolute discarded nodal
 concentrations. If a swap assigns a cell a material without precursors, that
 cell's precursor concentrations are discarded, and precursor families
-reintroduced by a later swap start from zero.
+reintroduced by a later swap start from zero. Without a given value, a swap to a
+map with no fissionable material sets ``use_precursors`` to ``False`` and
+discards all precursor concentrations, and the warning reports their sum in the
+same way.
 
 If any fissionable material in the active map contains precursor data and
 ``use_precursors=True``, then all fissionable materials in that map must
@@ -337,9 +379,9 @@ Important requirement:
 
 .. note::
 
-   ``save_angular_flux=True`` is primarily a capability switch. It enables
-   workflows such as transient solves, angular-field output, and leakage
-   postprocessing, but it also increases memory use.
+   ``save_angular_flux=True`` stores the angular flux, which workflows such as
+   transient solves need, and increases memory use. ``ComputeLeakage`` does not
+   need it. It uses the face outflow tallies and the incident boundary fluxes.
 
 DiscreteOrdinatesCurvilinearProblem
 -----------------------------------
@@ -359,8 +401,9 @@ production workflows.
 
 CPU RZ and 1D spherical curvilinear solves support both ``sweep_type="AAH"`` and
 ``sweep_type="CBC"``. Use ``AAH`` as the default, particularly when cyclic sweep
-dependencies are possible. Choose ``CBC`` only for problems whose sweep graph
-satisfies CBC's acyclicity requirements.
+dependencies are possible. Both sweep types can break spatial sweep cycles with
+``allow_cycles=True``, as in Cartesian geometry. A 1D spherical mesh has no
+spatial sweep cycles. RZ meshes can have spatial sweep cycles.
 
 .. note::
 
@@ -387,6 +430,11 @@ The constructor takes:
 
 * ``problem``: an existing :py:class:`pyopensn.solver.DiscreteOrdinatesProblem`
   or :py:class:`pyopensn.solver.DiscreteOrdinatesCurvilinearProblem`
+* ``max_ags_iterations``, ``ags_tolerance``, ``ags_convergence_check`` and
+  ``ags_groupset_order``: the across-groupset (AGS) controls, used only with
+  more than one groupset or with CSDA positron annihilation photons (see
+  :doc:`csda`). ``max_ags_iterations`` defaults to ``100`` per
+  transport solve (see :doc:`iterative_methods`)
 
 GPU support
 -----------
@@ -439,8 +487,8 @@ convergence guidance.
 .. note::
 
    This is the simplest outer solver in the LBS stack. Most of the numerical
-   work is still being done by the groupset and AGS machinery configured on the
-   problem.
+   work is still being done by the groupset solves configured on the problem and
+   the AGS iteration that this solver controls.
 
 .. note::
 
@@ -549,15 +597,19 @@ Transient Solver
 Use it when:
 
 * the problem is in time-dependent mode, and
-* you want backward Euler, Crank-Nicolson, or another theta-scheme transient
-  update
+* you want a backward Euler, Crank-Nicolson, other theta-scheme, or BDF2
+  transient update
 
 Supported problems
 ------------------
 
-Transient solves do not currently support GPU acceleration, curvilinear (RZ or
-1D spherical) geometry, or adjoint mode. A problem with any of these is rejected when it is
-created with ``time_dependent=True`` or switched with ``SetTimeDependentMode()``.
+Transient solves do not currently support curvilinear (RZ or 1D spherical) geometry, adjoint
+mode, or GPU acceleration with ``sweep_type="CBC"``. A problem with any of these is rejected when
+it is created with ``time_dependent=True`` or switched with ``SetTimeDependentMode()``.
+
+With ``use_gpus=True`` and ``sweep_type="AAH"``, the transient sweeps run on the GPU with either
+the all-at-once scheduler or ``options.fused_aao_sweep=True``. They solve the same theta-scheme
+equations as the CPU sweeps, so the two agree to floating-point rounding and iteration tolerance.
 
 Constructor
 -----------
@@ -568,9 +620,14 @@ The transient solver constructor takes:
   :py:class:`pyopensn.solver.DiscreteOrdinatesProblem`
 * ``dt``: timestep size, default ``2.0e-3``
 * ``stop_time``: final execution time, default ``0.1``
-* ``theta``: time differencing parameter, default ``0.5``
+* ``theta``: time differencing parameter of the theta scheme, default ``0.5``
+* ``time_scheme``: ``"theta"`` (default) or ``"bdf2"``
 * ``initial_state``: ``"existing"`` or ``"zero"``
 * ``verbose``: enable or disable transient log output
+* ``max_ags_iterations``, ``ags_tolerance``, ``ags_convergence_check`` and
+  ``ags_groupset_order``: the across-groupset (AGS) controls, used only with
+  more than one groupset. ``max_ags_iterations`` defaults to ``100`` per time step
+  (see :doc:`iterative_methods`)
 
 .. important::
 
@@ -579,10 +636,103 @@ The transient solver constructor takes:
    :py:class:`pyopensn.solver.DiscreteOrdinatesProblem` before constructing the
    :py:class:`pyopensn.solver.TransientSolver`.
 
+The problem stores one copy of the angular flux. Every sweep of a step reads it
+as the state at the start of the step. After the groupsets converge, one more
+sweep per groupset replaces it with the state at the end of the step. With a
+Krylov inner method (GMRES, FGMRES, BiCGSTAB, or multi-iteration PETSc
+Richardson), this sweep replaces the final sweep that the method needs anyway.
+With ``classic_richardson``, and with ``petsc_richardson`` limited to one
+iteration (``l_max_its = 1``), it is one sweep per groupset per step more than
+the iterations themselves. On a GPU, the angular flux stays on the device
+between steps and is copied to the host once per step, after that sweep.
+
+An error raised before a step completes leaves the problem at the start of the
+step: the time, the scalar flux, and the precursors are restored. If the error
+comes from one of the final sweeps, or from the work that follows them before
+the step completes, the groupsets already swept hold the angular flux at the
+end of the step, and the solver cannot restore it. The problem then marks its
+angular flux as mixed. Until the angular flux is replaced, :py:meth:`Advance`
+and :py:meth:`Execute` of every transient solver on the problem raise an error,
+and the problem writes no restart data. The ranks agree on this, so a step that
+fails on some ranks only makes every rank raise the error at the next
+:py:meth:`Advance`, :py:meth:`Execute`, or restart write.
+:py:meth:`Initialize` with ``initial_state="zero"`` or with restart data
+replaces the angular flux, and so does any solve that completes, such as a
+steady-state solve after ``SetSteadyStateMode()``. ``initial_state="existing"``
+keeps the angular flux and does not.
+
+When a step completes, the time and the step count advance. Errors raised after
+that do not undo the step: an error from the balance table that
+``compute_balance=True`` prints at the end of :py:meth:`Advance`, from a
+post-advance callback, or from a restart write. The problem then holds the state
+at the end of the step, and calling :py:meth:`Advance` again takes the next step
+instead of repeating this one.
+
 The module also exposes:
 
 * ``pyopensn.solver.BackwardEuler = 1.0``
 * ``pyopensn.solver.CrankNicolson = 0.5``
+
+Choosing the time scheme
+------------------------
+
+All schemes cost one transport solve per step.
+
+* Backward Euler (``theta=BackwardEuler``) is first order and L-stable: it
+  damps every mode, including the fast ones, without oscillation, but it needs
+  small steps for accuracy.
+* Crank-Nicolson (``theta=CrankNicolson``) is second order and has the smallest
+  error of the three for smooth solutions. It is not L-stable: modes much
+  faster than the time step are not damped and can oscillate from step to step,
+  for example after a sudden change of a source or a material.
+* BDF2 (``time_scheme="bdf2"``) is second order and L-stable. Use it when steps
+  much larger than the fastest time scales are wanted with second-order
+  accuracy. For smooth solutions and constant steps, the leading term of its
+  error is about four times that of Crank-Nicolson. With varying steps, the
+  ratio depends on the step ratios.
+
+The :doc:`time discretization tutorial
+<../tutorials/numerical_methods/time_discretization/time_schemes>` compares the
+three schemes on problems with exact solutions.
+
+BDF2 uses the two previous time levels, so it stores one more copy of the
+angular flux, the scalar flux, and the precursors than the theta scheme. Its
+first step after :py:meth:`Initialize` is a backward-Euler step, which keeps
+the transient second-order accurate. A solver that resumes from a checkpoint
+with compatible BDF2 history continues with BDF2 steps (see below). Each later
+step must be less than :math:`1 + \sqrt{2} \approx 2.414` times the previous
+one, the stability limit of variable-step BDF2. In :py:meth:`Advance`, a step
+of :math:`1 + \sqrt{2}` times the previous one or more raises an error.
+:py:meth:`Execute` instead limits each step to twice the previous one, so after
+a shorter step, such as the shortened last step of an earlier
+:py:meth:`Execute` or of the run that wrote the restart data, the steps double
+until they reach ``dt``. Shrinking the step is always allowed.
+
+If the transport solve of a BDF2 step raises an error, the solver keeps the
+state at the start of the step. The previous time level is lost, so the next
+step is a backward-Euler step. A step rejected before its solve, such as a step
+that grows too much, keeps the previous time level, so the next step is still a
+BDF2 step.
+
+The previous time level belongs to the BDF2 solver. If another solver or Python
+code changes the problem's state between its steps, the transient must start
+again from the changed state with a backward-Euler step. :py:meth:`Initialize`
+does this only with ``initial_state="existing"`` and without
+``read_restart_path``. With ``initial_state="zero"``, it zeroes the state and
+starts at time 0 instead. To continue from the changed state, construct a new
+solver with ``initial_state="existing"`` and initialize it. With
+``read_restart_path``, every :py:meth:`Initialize` reads the restart data again
+and discards the changed state, so do not change the state of such a problem
+between BDF2 steps.
+
+A BDF2 restart includes the previous time level, so the resumed solver
+continues with BDF2 steps. If a final post-advance callback changes the size of
+the precursor array with :py:meth:`~pyopensn.solver.LBSProblem.SetXSMap`, the
+restart omits the previous level and the resumed solver starts with a
+backward-Euler step.
+
+The restart stores the solver's nominal ``dt`` even after a shortened step,
+so the resumed steps can grow back to ``dt``.
 
 Meaning of ``initial_state``:
 
@@ -633,10 +783,11 @@ Important behavior:
 
 * the last timestep is shortened automatically if needed so the solver lands
   exactly on ``stop_time``
-* each step solves for the state at :math:`t^n + \theta\Delta t`, so
-  time-dependent sources and boundary conditions (including on/off windows) are
-  evaluated there: at the end of the step for backward Euler and at the
-  midpoint for Crank-Nicolson (see :doc:`../theory/time_discretization`)
+* a theta-scheme step solves for the state at :math:`t^n + \theta\Delta t` and
+  a BDF2 step for the state at :math:`t^{n+1}`. Time-dependent sources and
+  boundary conditions (including on/off windows) are evaluated there: at the
+  end of the step for backward Euler and BDF2 and at the midpoint for
+  Crank-Nicolson (see :doc:`../theory/time_discretization`)
 * pre- and post-advance callbacks, if registered, are called around each
   internal timestep
 
@@ -652,6 +803,13 @@ Use:
 * :py:meth:`SetPostAdvanceCallback`
 
 for work such as adaptive timestep changes, output, or diagnostics.
+A call to :py:meth:`SetTimeStep` updates the solver's nominal ``dt``
+until the next such call or a restart read, including when called from a
+callback. A pre-advance callback changes the step about to be taken. A
+post-advance callback changes the next step. The latest nominal value
+remains in effect after :py:meth:`Execute` and is stored in a restart.
+Shortening a step at ``stop_time`` or for the BDF2 growth limit leaves
+the nominal value unchanged.
 
 Example:
 
@@ -722,7 +880,9 @@ Important points:
 
 * :py:meth:`Initialize` must be called before the first :py:meth:`Advance`
 * :py:meth:`SetTimeStep` and :py:meth:`SetTheta` act on subsequent calls to
-  :py:meth:`Advance`
+  :py:meth:`Advance`. A BDF2 solver rejects :py:meth:`SetTheta` and a step
+  that grows by a factor of :math:`1 + \sqrt{2}` or more, so the jump from
+  ``1.0e-4`` to ``5.0e-4`` in the example above needs intermediate steps
 * in a manual loop, *you* decide when to stop
 * in a manual loop, ``stop_time`` is not the main control variable unless you
   choose to use it in your own Python logic
@@ -752,13 +912,18 @@ Balance Reporting
 summary that includes:
 
 * absorption, production, inflow, and outflow rates
+* transfer to omitted energy groups when a material includes more groups
+  than the problem transports
 * initial and final inventory
 * predicted and actual inventory change
 * inventory residual
 
 The rates are evaluated at :math:`t^n + \theta\Delta t`, where the theta scheme
 satisfies the discrete balance exactly, so the inventory residual is at the level
-of the iterative tolerances for any ``theta``. This is often the most direct way
+of the iterative tolerances for any ``theta``. For BDF2 the rates are evaluated
+at the end of the step, and the predicted inventory change includes the change
+carried over from the previous step (see :doc:`../theory/time_discretization`).
+The inventory residual is again at the level of the iterative tolerances. This is often the most direct way
 to check that a transient step is behaving sensibly. Pass
 ``compute_balance=True`` to print this table after every timestep, as the
 steady-state and k-eigenvalue solvers print theirs after :meth:`Execute`.
@@ -799,7 +964,15 @@ The constructor takes:
   production, divided by :math:`1-\rho`. Every fissionable cell counts in the
   mean, but a cell whose previous source is not positive adds no change, so a
   cell that has just started to produce is not tested in that iteration
+* ``flux_tol``: tolerance on the estimated error of the flux with CMFD
+  acceleration (default ``1.0e-6``, ``0`` disables the test): the relative L2
+  change of all flux moments, normalized by the total fission production,
+  divided by :math:`1-\rho` (see :doc:`cmfd_acceleration`)
 * ``reset_phi0``: whether to reset scalar fluxes to 1.0 before solving
+* ``max_ags_iterations``, ``ags_tolerance``, ``ags_convergence_check`` and
+  ``ags_groupset_order``: the across-groupset (AGS) controls, used only with
+  more than one groupset. ``max_ags_iterations`` defaults to ``1`` per power
+  iteration (see :doc:`iterative_methods`)
 
 The problem must be in steady-state mode and have no external sources: no
 volumetric or point sources, no external source moments
@@ -847,9 +1020,11 @@ At a high level, the solver:
    :math:`(1-\rho)\,` ``k_tol`` in two consecutive iterations, the
    fission-source change is below :math:`(1-\rho)\,` ``fission_source_tol``
    unless ``fission_source_tol`` is ``0``, and the acceleration method, if any,
-   allows convergence (CMFD withholds it only after an update whose correction
-   was skipped), or until ``max_iters`` is reached. A change below the round-off
-   level :math:`100\epsilon`, about ``2.2e-14``, also passes its test. The
+   allows convergence, or until ``max_iters`` is reached. CMFD requires the last
+   three corrections to have been all applied or all skipped. With CMFD the
+   relative L2 change of the production-normalized flux moments must also be
+   below :math:`(1-\rho)\,` ``flux_tol`` unless ``flux_tol`` is ``0``. A
+   change below the round-off level :math:`100\epsilon`, about ``2.2e-14``, also passes its test. The
    convergence rate :math:`\rho` is estimated from the change of the
    production-normalized flux between iterations. A single small change also
    occurs where an accelerated eigenvalue sequence overshoots and turns around,
@@ -857,13 +1032,14 @@ At a high level, the solver:
    fission source still changes, which the fission-source test detects. That
    test sees only the fission production of fissionable cells, so it does not
    detect a change of the flux in cells that do not fission
-6. in adjoint mode, reorients the solution: each direction's angular flux is
+6. checks a converged solution (see :ref:`keigen-solution-checks`)
+7. in adjoint mode, reorients the solution: each direction's angular flux is
    swapped with that of its opposite direction and each flux moment of degree
    :math:`\ell` is multiplied by :math:`(-1)^\ell` (see :doc:`../theory/adjoint`). This happens after the final restart dump, so
    restart data holds the unreoriented iterate.
 
-This solver uses the groupset inner solver and AGS settings configured on the
-problem.
+This solver uses the groupset inner solver configured on the problem and its
+own AGS settings.
 
 .. note::
 
@@ -908,6 +1084,93 @@ output. To normalize other quantities, obtain the factor from
 :py:meth:`pyopensn.solver.LBSProblem.ComputeFieldFunctionPowerScaleFactor` and
 multiply each output you want normalized by it.
 
+.. _keigen-solution-checks:
+
+Checks of a k-Eigenvalue Solution
+---------------------------------
+
+A solve that meets its convergence criteria is checked before it is reported as
+converged:
+
+* **Fundamental mode.** The fundamental mode is the only one whose fission
+  source has one sign everywhere. If more than 0.1% of the fission production
+  has the opposite sign of the rest, the solution is a higher mode, or a
+  fundamental mode whose discretization does not preserve positivity, as
+  discontinuous elements in optically thick cells do. The solve is then
+  reported as not converged. Power iteration without acceleration from a
+  fission source of one sign, such as the flat start, is not checked. With a
+  discretization that preserves positivity it cannot converge to a higher
+  mode: it is linear, and the start has a component along the fundamental
+  mode that grows relative to every other mode. Discontinuous elements in
+  optically thick cells do not preserve positivity, so for them this is not a
+  proof, but the check would report their fundamental mode as a higher mode,
+  so it is not run for them either. An accelerated power iteration and the nonlinear
+  solver are checked, because their coarse or Newton solves are nonlinear and
+  no such argument holds for them. So is a power iteration that starts from a
+  fission source of both signs.
+
+  The check is a diagnostic, not a proof. A higher mode is orthogonal to the
+  positive fundamental adjoint, so each sign carries at least
+  :math:`w_{min} / (w_{min} + w_{max})` of its fission production, with
+  :math:`w` the importance of fission neutrons born in a cell. The 0.1%
+  threshold therefore detects every higher mode whose importance varies by
+  less than a factor of 999 over the fissile cells, and misses higher modes
+  with larger variation, which loosely coupled cores can have. The threshold
+  itself is a choice: discontinuous elements in optically thick cells give a
+  correct fundamental mode a negative part that grows with the cell thickness,
+  so no threshold separates both cases. When a solve is reported as not
+  converged for this reason, decide which case applies. Refine the optically
+  thick cells, or compare ``k_eff`` with an unaccelerated power iteration from
+  the flat start, which converges to the fundamental mode but may need many
+  more iterations.
+* **Fixed point of the power iteration.** When an accelerated power iteration
+  meets its criteria, one power iteration without acceleration must change
+  ``k_eff`` and the fission source by at most twice ``k_tol`` and
+  ``fission_source_tol``. The limits are never below round-off, about
+  :math:`2 \times 10^{-14}`, and the ``k_eff`` limit is at least
+  :math:`2 \times 10^{-12}`. With ``fission_source_tol=0`` the fission source
+  is not compared. With CMFD the relative L2 flux change must also be within
+  twice ``flux_tol`` or round-off, unless ``flux_tol`` is ``0``. The limits use the configured tolerances even after
+  a failed check has tightened those of the accelerated iteration. A larger change shows that the accelerated iterate is
+  not a fixed point of the power iteration to the tolerances. The criteria of an
+  accelerated iteration can pass before it gets there, for example when its
+  ``k_eff`` comes from the acceleration and stops changing first. After a larger
+  change the iteration continues from the updated iterate, with its tolerances
+  divided by the ratio of the change to its limit. If a check fails while those
+  tolerances are already at round-off, the accelerated iteration converges to a
+  state that is not a fixed point of the power iteration, and it stops without
+  convergence. SMM does this: it returns the eigenvalue of its low-order
+  problem, which differs from the transport eigenvalue by the error of the
+  low-order discretization. Each check is a power iteration without
+  acceleration, with as many sweeps as an accelerated update, and it counts as a
+  power iteration. If it passes, the accelerated solution is the result,
+  unchanged.
+
+  The check is a fixed-point test on ``k_eff`` and the fission source, not a
+  bound on the error in either direction. A change of ``k_eff`` can come from a
+  fission-source shape error while ``k_eff`` itself is exact. And one power
+  iteration reduces a slowly converging error component only slightly: at a
+  dominance ratio :math:`\rho` near one, a fission-source shape error ``e``
+  changes by only about :math:`(1-\rho)\,e`. A shape error far above the
+  tolerance can therefore pass. Establish the accuracy of a solution of such a
+  problem against an analytic, manufactured, or independently computed
+  reference.
+
+A failed check warns and leaves
+:py:meth:`pyopensn.solver.PowerIterationKEigenSolver.IsConverged` (or
+:py:meth:`pyopensn.solver.NonLinearKEigenSolver.IsConverged`) False.
+
+Power iteration also reports its estimated convergence rate :math:`\rho`, which
+:py:meth:`pyopensn.solver.PowerIterationKEigenSolver.GetConvergenceRate`
+returns, and the estimated errors of ``k_eff`` and of the fission source, the
+last changes divided by :math:`1-\rho`. Without acceleration, and with inner
+solves that converge in every power iteration, :math:`\rho` estimates the
+dominance ratio :math:`k_2/k_1`. With fewer inner iterations it also includes
+the convergence of the scattering source, and with acceleration it is the rate
+of the accelerated iteration. A dominance ratio close to one means a problem
+whose fission source converges slowly and whose second mode is close to the
+fundamental.
+
 Nonlinear k-Eigen Solver
 ========================
 
@@ -936,6 +1199,10 @@ The constructor takes:
   ``l_gmres_restart_intvl``, ``l_gmres_breakdown_tol``
 * ``reset_phi0``
 * ``num_initial_power_iterations``
+* ``max_ags_iterations``, ``ags_tolerance``, ``ags_convergence_check`` and
+  ``ags_groupset_order``: the across-groupset (AGS) controls, used only with
+  more than one groupset. ``max_ags_iterations`` defaults to ``100`` per initial
+  power iteration (see :doc:`iterative_methods`)
 
 GPU support
 -----------
@@ -960,6 +1227,26 @@ Example:
 
 As with power iteration, the flux scale is arbitrary; see
 :ref:`keigen-flux-normalization`.
+
+Newton's method converges to an eigenpair near its starting flux, which need
+not be the fundamental mode. A converged solve is checked for a higher mode as
+described in :ref:`keigen-solution-checks`.
+
+.. _nlke-restart-options:
+
+Restart options
+---------------
+
+:py:class:`pyopensn.solver.NonLinearKEigenSolver` reads ``read_restart_path``
+during ``Initialize()``. The next ``Execute()`` starts from the saved flux and
+eigenvalue instead of a flat flux, even with ``reset_phi0=True``. The saved
+eigenvalue must be finite and positive. A reset of the problem's flux before
+that ``Execute()``, such as a mode change with ``SetAdjoint``, discards the
+restart, and ``reset_phi0`` applies again. With
+``restart_writes_enabled=True``, it writes a restart when the nonlinear solve
+ends. It writes no timed restarts during the solve. The restart data match
+those of :py:class:`pyopensn.solver.PowerIterationKEigenSolver`, so either
+solver can resume from a restart written by the other.
 
 Groupsets and DSA
 -----------------

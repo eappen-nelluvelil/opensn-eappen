@@ -41,13 +41,12 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 NUM_GROUPS = 3
 NUM_MOMENTS = 2
@@ -81,13 +80,12 @@ def make_problem(xs, splits):
         volumetric_sources=[VolumetricSource(block_ids=[0], group_strength=SOURCE)],
         boundary_conditions=[{"name": "zmin", "type": "reflecting"},
                              {"name": "zmax", "type": "reflecting"}],
-        options={"max_ags_iterations": 500, "ags_tolerance": 1.0e-12,
-                 "ags_convergence_check": "pointwise",
-                 "verbose_inner_iterations": False, "verbose_outer_iterations": False})
+        options={"verbose_inner_iterations": False, "verbose_outer_iterations": False})
 
 
 def solve(problem):
-    solver = SteadyStateSourceSolver(problem=problem)
+    solver = SteadyStateSourceSolver(problem=problem, max_ags_iterations=500,
+                                     ags_tolerance=1.0e-12, ags_convergence_check="pointwise")
     solver.Initialize()
     solver.Execute()
 

@@ -6,6 +6,7 @@
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/discrete_ordinates_problem.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/lbs_problem.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/discrete_ordinates_keigen_acceleration.h"
+#include <limits>
 
 namespace opensn
 {
@@ -21,35 +22,37 @@ DiscreteOrdinatesKEigenAcceleration::GetInputParameters()
 
   params.AddRequiredParameter<std::shared_ptr<Problem>>("problem",
                                                         "An existing discrete ordinates problem");
+  params.AddOptionalParameter("verbose", false, "If true, enables verbose output");
+  params.AddOptionalParameter("petsc_options", std::string("ssss"), "Additional PETSc options");
+
+  return params;
+}
+
+void
+DiscreteOrdinatesKEigenAcceleration::AddDiffusionIterationParameters(InputParameters& params)
+{
   params.AddOptionalParameter(
     "l_abs_tol",
     1.0e-10,
     "Residual tolerance of the diffusion solves, relative to the right-hand-side norm");
   params.AddOptionalParameter("max_iters", 100, "Maximum allowable iterations");
-  params.AddOptionalParameter("verbose", false, "If true, enables verbose output");
-  params.AddOptionalParameter("petsc_options", std::string("ssss"), "Additional PETSc options");
   params.AddOptionalParameter(
     "pi_max_its", 50, "Maximum allowable iterations for inner power iterations");
   params.AddOptionalParameter(
     "pi_k_tol", 1.0e-10, "k-eigenvalue tolerance for the inner power iterations");
 
-  params.ConstrainParameterRange("l_abs_tol", AllowableRangeLowLimit::New(1.0e-18));
-  params.ConstrainParameterRange("max_iters", AllowableRangeLowLimit::New(0));
-  params.ConstrainParameterRange("pi_max_its", AllowableRangeLowLimit::New(0));
-  params.ConstrainParameterRange("pi_k_tol", AllowableRangeLowLimit::New(1.0e-18));
-
-  return params;
+  constexpr auto max_finite = std::numeric_limits<double>::max();
+  params.ConstrainParameterRange("l_abs_tol", AllowableRangeLowHighLimit::New(1.0e-18, max_finite));
+  params.ConstrainParameterRange("max_iters", AllowableRangeLowLimit::New(1));
+  params.ConstrainParameterRange("pi_max_its", AllowableRangeLowLimit::New(1));
+  params.ConstrainParameterRange("pi_k_tol", AllowableRangeLowHighLimit::New(1.0e-18, max_finite));
 }
 
 DiscreteOrdinatesKEigenAcceleration::DiscreteOrdinatesKEigenAcceleration(
   const InputParameters& params)
   : do_problem_(*params.GetSharedPtrParam<Problem, DiscreteOrdinatesProblem>("problem")),
-    l_abs_tol_(params.GetParamValue<double>("l_abs_tol")),
-    max_iters_(params.GetParamValue<unsigned int>("max_iters")),
     verbose_(params.GetParamValue<bool>("verbose")),
     petsc_options_(params.GetParamValue<std::string>("petsc_options")),
-    pi_max_its_(params.GetParamValue<int>("pi_max_its")),
-    pi_k_tol_(params.GetParamValue<double>("pi_k_tol")),
     groupsets_(do_problem_.GetGroupsets()),
     front_gs_(do_problem_.GetGroupset(0)),
     q_moments_local_(do_problem_.GetQMomentsLocal()),
@@ -73,15 +76,16 @@ DiscreteOrdinatesKEigenAcceleration::CheckRequirements(std::vector<std::string>&
 }
 
 void
-DiscreteOrdinatesKEigenAcceleration::RequireMultipleAAHSweeps(
-  std::vector<std::string>& errors) const
+DiscreteOrdinatesKEigenAcceleration::RequireMultipleSweeps(std::vector<std::string>& errors) const
 {
-  // If using the AAH solver with one sweep, a few iterations need to be done
-  // to get rid of the junk in the unconverged lagged angular fluxes.
+  const auto& sweep_type = do_problem_.GetSweepType();
   for (const auto& groupset : groupsets_)
-    if (do_problem_.GetSweepType() == "AAH" and groupset.max_iterations == 1)
+    if (groupset.max_iterations == 1 and
+        (sweep_type == "AAH" or
+         (sweep_type == "CBC" and groupset.angle_agg->GetNumDelayedAngularDOFs().second != 0)))
       errors.emplace_back(
-        GetName() + ": the AAH sweep is not stable with one sweep per iteration (groupset " +
+        GetName() + ": the " + sweep_type +
+        " sweep is not stable with one sweep per iteration (groupset " +
         std::to_string(groupset.id) +
         " has l_max_its=1) because of the lagged angular fluxes. Use more sweeps; the number "
         "required is problem dependent.");
@@ -314,7 +318,7 @@ DiscreteOrdinatesKEigenAcceleration::ProjectBackPhi0(const std::vector<double>& 
                                                      std::vector<double>& output) const
 {
   if (output.empty())
-    output.resize(do_problem_.GetFluxMomentLayout().GetNumLocalDOFs(), 0.0);
+    output.resize(do_problem_.GetFluxMomentLayout().GetStorageSize(), 0.0);
   ProjectBackPhi0(input, std::span<double>(output));
 }
 
@@ -331,10 +335,12 @@ DiscreteOrdinatesKEigenAcceleration::ProjectBackPhi0(const std::vector<double>& 
   const auto diff_num_local_dofs = pwlc_ptr_ ? diff_sdm.GetNumLocalAndGhostDOFs(diff_uk_man)
                                              : diff_sdm.GetNumLocalDOFs(diff_uk_man);
 
-  OpenSnLogicalErrorIf(input.size() != diff_num_local_dofs, "Input vector size mismatch");
+  OpenSnLogicalErrorIf(input.size() != diff_num_local_dofs,
+                       "k-eigenvalue acceleration: the input vector has the wrong size.");
 
-  const auto output_size = do_problem_.GetFluxMomentLayout().GetNumLocalDOFs();
-  OpenSnLogicalErrorIf(output.size() != output_size, "Output vector size mismatch");
+  const auto output_size = do_problem_.GetFluxMomentLayout().GetStorageSize();
+  OpenSnLogicalErrorIf(output.size() != output_size,
+                       "k-eigenvalue acceleration: the output vector has the wrong size.");
 
   for (const auto& cell : do_problem_.GetGrid()->GetLocalCells())
   {
