@@ -22,7 +22,12 @@ and the scalar-flux vectors are compared. With identical algebra the two agree
 to round-off. This is a CPU/GPU equivalence check of the GPU sweep, not an
 accuracy check; accuracy of the converged solution is covered by the other
 transport regression tests.
+
+The test disables cycle breaking for CBC. Both devices use the same algebraic iteration.
 """
+
+# The zero difference tests agreement with the host solve. The 1e-10 limit allows for iteration
+# and roundoff errors.
 
 import math
 import os
@@ -41,13 +46,12 @@ def MPIAllReduce(value, op="sum"):
     return comm.allreduce(value, op=_mpi_ops[op])
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 
 BOUNDARY_CASES = {
@@ -93,6 +97,7 @@ def solve(boundary_conditions, sweep_type, use_gpus):
                 # Unreachable on purpose: the solve always stops at l_max_its.
                 "l_abs_tol": 1.0e-14,
                 "l_max_its": 2,
+                "allow_cycles": sweep_type != "CBC",
             }
         ],
         xs_map=[{"block_ids": [0], "xs": xs}],

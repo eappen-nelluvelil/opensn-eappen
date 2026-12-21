@@ -191,7 +191,9 @@ Example:
 Important requirements:
 
 * this is available on :py:class:`pyopensn.solver.DiscreteOrdinatesProblem`
-* angular-flux storage must be enabled with ``save_angular_flux=True``
+* for steady-state problems, either ``save_angular_flux=True`` or
+  ``deterministic_sweeps=True`` stores the angular flux. With both options
+  off, the returned field functions contain zeros
 * the returned field functions are snapshots created from the currently stored
   angular flux
 * if the stored angular flux changes later, call ``Update()`` on the existing
@@ -501,8 +503,14 @@ The name must be a built-in or custom 1D cross section. Materials that do not
 define an optional built-in cross section (for example, ``sigma_f`` of a
 non-fissile material) contribute zero. ``Execute()`` raises an error if no
 material in the problem defines it, so a misspelled or absent reaction is not
-reported as a zero rate. A custom cross section must be defined on every
-material. A definition without one value per group is rejected. Only one of
+reported as a zero rate.
+
+A custom cross section must be defined on every material selected by
+``block_ids``. If ``block_ids`` is empty, this includes every material in the
+problem. A definition must have one value per material group. When a material
+has more groups than the problem transports, both the postprocessor and
+the cross-section field function use just the first ``num_groups`` entries.
+Only one of
 ``multiplier``, ``group_multipliers``, and ``xs_multiplier`` may be specified.
 
 Results
@@ -692,12 +700,31 @@ and ``RuntimeError`` when a file is:
 Leaving both prefixes of a pair empty is therefore an error, as is reading a
 forward file as the adjoint term or the reverse.
 
-Relative Sensitivities
-------------------------
+A current-state term is read in place, not copied, so it needs no memory
+beyond what the problem already holds. A current-state ``"sigma_t"`` term
+reads the problem's stored angular flux, so the problem must store it: set
+``options={"save_angular_flux": True}`` before solving. Otherwise ``Execute``
+raises ``ValueError``. A term read from a file is
+held in memory until ``Execute`` or ``ApplyKEigenvalueScaling`` returns: the
+angular flux of every groupset for ``"sigma_t"``, or the flux moments
+otherwise. While the file is read, the reader also holds the values as stored
+in the file: the angular flux of one groupset at a time, or all the flux
+moments.
 
-By default, results are absolute sensitivities ``dR/dx``. Set
-``relative=True`` to scale by the cross-section value itself, ``x * dR/dx``,
-which is dimensionless and easier to compare across coefficients:
+Relative Sensitivities
+----------------------
+
+By default, results are absolute sensitivities ``dR/dx``. With
+``relative=True``, the postprocessor returns ``x * dR/dx``, which has the
+units of the response ``R``. When the selected cells have different cross
+sections, the result is the sum of ``x * dR/dx`` over the materials, with the
+coefficient ``x`` of each material. The result covers only the selected cells.
+For example, a 1% increase in the selected coefficient of every material in the
+selected cells changes ``R`` by approximately ``0.01`` times the result. A
+change of the same coefficient in cells outside the selection is not included.
+To obtain the dimensionless
+fractional sensitivity ``(x / R) * dR/dx``, divide the result by the
+unperturbed response when it is nonzero.
 
 .. code-block:: python
 
@@ -789,6 +816,253 @@ return value is a 2D array indexed as ``result[region][column]``, where
    # Single region, sigma_t sensitivities for every group
    for group_index, value in enumerate(result[0]):
        print(f"Group {group_index}: {value}")
+
+Surface Postprocessor
+=====================
+
+The :py:class:`pyopensn.post.SurfacePostprocessor` computes surface flux/current
+integrals, maxima, minima, or area-weighted averages over boundary surfaces and
+energy groups. It is specifically designed for discrete ordinates problems
+and provides access to boundary partial currents and net currents.
+
+Basic Usage
+-----------
+
+Create and execute a surface postprocessor:
+
+.. code-block:: python
+
+   from pyopensn.post import SurfacePostprocessor
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+   )
+   pps.Execute()
+   result = pps.GetValue()
+
+Construction and ``Execute()`` are collective. Call them on every MPI rank.
+
+Operation Types
+---------------
+
+The ``value_type`` parameter determines the reduction operation:
+
+* ``"integral"`` — area-weighted integral of the selected current type
+* ``"avg"`` — area-weighted average of the selected current type
+* ``"max"`` — maximum value of the selected (face-integrated) current type on the surface
+* ``"min"`` — minimum value of the selected (face-integrated) current type on the surface
+
+The ``current_type`` parameter selects which component of the surface flux is
+evaluated:
+
+* ``"incoming"`` — partial current entering the domain. Values are negative, because
+  inward directions have a negative dot product with the outward face normal.
+* ``"outgoing"`` — partial current leaving the domain. Values are non-negative.
+* ``"net"`` — net outward current: the outgoing partial current plus the signed
+  (negative) incoming partial current. A negative net value means net inflow.
+
+In RZ and 1D spherical geometry, integrals, extrema, and areas are physical.
+They include the full angular extent of the geometry (the measure is
+:math:`2\pi r` in RZ and :math:`4\pi r^2` in 1D spherical geometry), as
+:py:meth:`ComputeLeakage` does.
+
+The currents come from the last solve of the problem. After a time step with
+:math:`\theta < 1`, they are at :math:`t^{n+\theta}`, the time at which the step
+swept, as in the balance table of the transient solver. After a step with
+:math:`\theta = 1`, the currents are at the end of the step.
+
+The postprocessor combines the outgoing currents tallied by the sweeps of the
+last solve with the incoming angular flux those sweeps used. A solve that stores
+the angular flux records that incoming angular flux. Without a stored angular
+flux, there is no record, and the postprocessor reads the incoming angular flux
+from the boundaries as they are when ``Execute()`` runs. With
+``use_source_moments``, the sweeps take no incoming angular flux from boundary
+sources, so the postprocessor then takes zero for every boundary that is not
+reflecting. The incoming and outgoing currents disagree, without an error, if
+the boundary conditions or ``use_source_moments`` were changed after the solve,
+for example with ``SetBoundaryOptions``. Store the angular flux, or solve again
+before computing incoming or net currents.
+
+Replacing the stored angular flux, with ``ZeroPsi``, ``ReadAngularFluxes``, or
+restart data, discards the record but not the outgoing tallies, which keep the
+values of the last sweep, or zero if no sweep has run. The currents then do not
+describe the new angular flux. Solve again before computing them.
+
+A time step that fails after its sweeps began to overwrite the stored angular
+flux leaves an angular flux that mixes two time levels. ``Execute()`` then
+raises an error for every current type, on every rank, until a solve completes,
+``ZeroPsi`` is called, or restart data replace the angular flux.
+
+Spatial Restriction
+-------------------
+
+A surface postprocessor must be restricted to one or more boundaries:
+
+.. code-block:: python
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin", "xmax"],
+   )
+
+Boundary names are the names the problem accepts in its boundary conditions.
+On an orthogonal RZ mesh they are ``rmin``, ``rmax``, ``zmin``, and ``zmax``.
+
+Optionally, restrict computation to one or more logical volumes to evaluate
+only a portion of the specified boundaries:
+
+.. code-block:: python
+
+   from pyopensn.logvol import RPPLogicalVolume
+
+   lv = RPPLogicalVolume(ymin=0.0, ymax=0.5, infx=True, infz=True)
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+      logical_volumes=[lv],
+   )
+
+Each logical volume produces one row of results. If no logical volumes are
+specified, the entire surface of the named boundaries is used as a single region.
+
+A logical volume selects whole boundary faces by their centroids. A face whose
+centroid is inside the volume contributes all of its current, and a face whose
+centroid is outside contributes none. The integral is not clipped to the part of
+a face inside the volume. If a volume cuts through coarse faces, the selected
+surface can differ from the intended one, so align face edges with the edge of
+the volume or refine the mesh there. A logical volume that selects no faces on
+any rank is an error.
+
+Energy Restriction
+-------------------
+
+Similar to the volume postprocessor, you can restrict the computation to a
+single group or a single groupset:
+
+.. code-block:: python
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+      group=6,
+   )
+
+Or:
+
+.. code-block:: python
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+      groupset=1,
+   )
+
+Results
+-------
+
+After calling ``Execute()``, retrieve results with ``GetValue()``. The return
+value is a list of lists indexed as ``result[region][column]``. It is a copy of
+the values of the last successful ``Execute()`` and is the same on every rank.
+Before the first ``Execute()`` every value is zero. An ``Execute()`` that raises
+an error leaves the values of the previous call, so ``GetValue()`` then does not
+describe the current solution.
+
+Result columns use compact, zero-based indices for each group restriction
+rather than global group numbers:
+
+* **No energy restriction** (default): all groups in the problem are evaluated;
+  column ``c`` corresponds directly to global group ``c``.
+* **Single-group restriction** (``group=g``): the result contains a single column,
+  so column 0 corresponds to group ``g`` (for example, restricting to ``group=6``
+  maps to column 0, accessed as ``result[region][0]``).
+* **Groupset restriction** (``groupset=gs``): columns correspond to the groups
+  within the specified groupset in order. If the groupset begins at group
+  ``first_group``, column ``c`` maps to global group ``first_group + c``
+  (for example, a groupset beginning at group 63 maps its first group to column 0,
+  group 64 to column 1, and so on).
+
+.. code-block:: python
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+   )
+   pps.Execute()
+   result = pps.GetValue()
+
+   # No restriction: result[0] has one column per group in the problem
+   for group_index, value in enumerate(result[0]):
+      print(f"Group {group_index}: {value}")
+
+With a single-group restriction:
+
+.. code-block:: python
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+      group=6,
+   )
+   pps.Execute()
+   result = pps.GetValue()
+
+   # Single-group restriction: column 0 corresponds to group 6
+   value_g6 = result[0][0]
+
+With a groupset restriction:
+
+.. code-block:: python
+
+   pps = SurfacePostprocessor(
+      problem=phys,
+      value_type="integral",
+      current_type="net",
+      boundaries=["xmin"],
+      groupset=1,
+   )
+   pps.Execute()
+   result = pps.GetValue()
+
+   # If groupset 1 begins at group 63, column c maps to group 63 + c:
+   first_group = 63  # first group of groupset 1
+   for col, value in enumerate(result[0]):
+      print(f"Group {first_group + col}: {value}")
+
+Complete Example
+----------------
+
+The following input solves a one-group fixed-source problem on the unit square
+with vacuum boundaries. It then computes the net current through all four
+boundaries and the outgoing current through the lower half of ``xmin``:
+
+.. literalinclude:: ../../../test/python/modules/linear_boltzmann_solvers/pps/surface_pps_example.py
+   :language: python
+   :start-after: # [surface-pps-example-start]
+   :end-before: # [surface-pps-example-end]
+   :dedent: 4
+
+On vacuum boundaries nothing enters the domain, so ``net_leakage`` equals the
+sum of :py:meth:`ComputeLeakage` over the four boundaries and the
+``outflow_rate`` of :py:meth:`ComputeBalanceTable`. The regression suite checks
+both, along with the particle balance. The
+:doc:`surface postprocessor tutorial </tutorials/workflows/postprocessing/surface_postprocessors>`
+extends this example to incoming and outgoing currents per group, and to
+several logical volumes on one boundary.
 
 Other Useful Post-Processing Paths
 ==================================

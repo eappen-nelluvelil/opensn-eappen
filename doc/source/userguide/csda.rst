@@ -4,8 +4,8 @@ CSDA Charged-Particle Transport
 
 OpenSn's CSDA mode adds continuous-slowing-down charged-particle transport to a
 steady-state discrete-ordinates solve. It is intended for electron and positron
-CEPXS-BFP data that includes stopping power, charge deposition, and energy
-deposition data.
+CEPXS-BFP or Radiant.jl data that includes stopping power, charge deposition,
+and energy deposition data.
 
 The CSDA implementation augments the angular sweep with a groupwise energy-loss
 term. It also carries enough terminal charged-particle information to report
@@ -19,7 +19,8 @@ Basic Workflow
 
 The usual CSDA workflow is:
 
-1. Load CEPXS data with ``csda_format=True``.
+1. Load CEPXS data with ``csda_format=True``, or Radiant data produced in its
+   OpenSn CSDA mode.
 2. Enable CSDA on a Cartesian :py:class:`pyopensn.solver.DiscreteOrdinatesProblem`.
 3. Put each contiguous charged-particle group block in a single groupset.
 4. Solve the problem to a tight enough convergence tolerance for balance work.
@@ -92,8 +93,10 @@ import path. With ``csda_format=True``, OpenSn imports:
 BXSLIB stores each particle's energy structure but does not name the particle
 blocks. OpenSn identifies a single block with nonzero stopping power as
 electrons. A single block with zero stopping power remains unspecified so that a
-void material can inherit the species used by the other materials. For a
-multi-block CSDA library, provide the order reported in the CEPXS output file:
+void material can inherit the species used by the other materials. A group with
+nonzero stopping power cannot inherit its species: the problem rejects a material
+that does not identify it as electron or positron. For a multi-block CSDA
+library, provide the order reported in the CEPXS output file:
 
 .. code-block:: python
 
@@ -108,6 +111,30 @@ Specify one of ``"photon"``, ``"electron"``, or ``"positron"`` for each
 energy-reset block. OpenSn obtains the group counts from BXSLIB and validates
 the supplied names against the stopping-power data. At most one block of each
 type is supported.
+
+When a problem has a positron block and a photon group containing 0.511 MeV,
+OpenSn adds the annihilation photons of positrons that slow down through the
+cutoff, which CSDA libraries leave out (see
+:doc:`../theory/csda`). The source is updated at the end of each solve of the
+positron groupset. A photon groupset solved later in the same across-groupset
+iteration applies it in that iteration. With one groupset, or with the photon
+groupset solved first, the next iteration applies it. These problems therefore
+run the across-groupset iteration even with one groupset, and it converges by
+the test that ``ags_convergence_check`` selects (see :doc:`iterative_methods`).
+Each test includes the annihilation photons: the residual of the photon groups
+includes the latest annihilation source, and a change of that source changes
+the flux of the iteration that applies it. The solve makes at least two
+iterations in either order. Keep ``max_ags_iterations`` above 1. The solve
+reports convergence of this iteration, so a solve that stops at the limit is
+not converged.
+
+Restart data of a CSDA problem also hold the energy slope of the CSDA flux and
+the annihilation source, which only a sweep computes and the flux moments do not
+determine. A problem that reads them, also on another partition, has the CSDA
+field functions, source moments, and volumetric balance terms of the solve that
+wrote them, and a solve continues from that state. The boundary inflow and
+outflow rates of the balance come from the last sweep and are not restart data
+in any problem, so compute the balance after a solve.
 
 Materials without stopping power remain ordinary transport materials. Materials
 with stopping power must provide one stopping-power value per energy group.
@@ -161,6 +188,42 @@ gives 0.84 and 0.77, and Monte Carlo gives 0.70. Reverse leakage at such
 energies also depends strongly on the angular quadrature and the scattering
 order, so check convergence in both.
 
+Radiant CSDA Data
+=================
+
+Use :py:meth:`pyopensn.xs.MultiGroupXS.LoadFromRadiant` for FMAC-M libraries
+written by `Radiant.jl <https://github.com/CBienvenue/Radiant.jl>`_:
+
+.. code-block:: python
+
+   xs.LoadFromRadiant("material.fmac", material_id=0)
+
+Produce the library with the Boltzmann Fokker-Planck (``BFP``) scattering model
+and Radiant's OpenSn CSDA mode, ``Cross_Sections.set_opensn_csda(true)``. In
+that mode Radiant:
+
+* computes the restricted stopping power and writes its group averages in an
+  extra FMAC-M record,
+* omits the restricted momentum transfer and keeps elastic scattering in the
+  transfer matrices, so soft collisions slow particles down without deflecting
+  them,
+* leaves the continuous slowing-down contributions out of the energy and charge
+  deposition data, both within each group and at the cutoff, because OpenSn
+  computes them from the stopping power.
+
+The OpenSn CSDA mode is available in a modified version of Radiant. Contact the
+OpenSn developers for more information.
+
+The particle names in the file set the species of each group, so
+``particle_order`` is not needed. Radiant writes the particles in the order of
+its particle list, in which each particle may appear only once. Electron and
+positron blocks may be adjacent. Each species keeps its own group structure,
+including its maximum energy. OpenSn imports the same data as for CEPXS:
+transfer data, ``charge_deposition``, energy deposition, and stopping power. The
+``cepxs_energy_deposition`` field function uses the imported Radiant energy
+deposition. OpenSn rejects libraries with momentum transfer, and libraries with
+stopping powers but no group-averaged stopping powers.
+
 Problem Requirements
 ====================
 
@@ -189,12 +252,15 @@ Current restrictions are:
   supported; see `Within-Group DSA`_.
 * It is not supported by
   :py:class:`pyopensn.solver.DiscreteOrdinatesCurvilinearProblem`.
-* Each contiguous charged-particle group range, identified by nonzero stopping
-  power, must be wholly contained in one groupset.
+* Each contiguous range of active groups of one charged species must be wholly
+  contained in one groupset. A group is active if any material has nonzero
+  stopping power in that group.
 
-The last restriction is important. For example, if nonzero stopping power occurs
-in groups 20 through 90, a groupset boundary may not split that range. Neutral
-or photon groups outside the charged range may be placed in separate groupsets.
+For example, in a photon-source library with photons in groups 0 through 29,
+electrons in 30 through 79 and positrons in 80 through 129, the two charged
+blocks may share a groupset or use separate groupsets. The electron current
+at cutoff contributes to deposition in either case. It never enters the
+first positron group. Photon groups may be placed in a separate groupset.
 
 Derived Field Functions
 =======================
@@ -266,7 +332,8 @@ With CSDA enabled, :py:meth:`ComputeBalanceTable` returns:
 
 * ``absorption_rate``, ``production_rate``, ``inflow_rate``, and
   ``outflow_rate``: the standard particle rates. ``production_rate`` is the
-  volumetric particle source rate integrated over the problem volume.
+  volumetric particle source rate integrated over the problem volume,
+  including positron annihilation photons.
 * ``csda_particle_deposition_rate``: the rate at which particles slow down out
   of the lowest-energy group of each charged-particle block. Those particles are
   deposited, so this is the CSDA loss term the standard rates don't include.

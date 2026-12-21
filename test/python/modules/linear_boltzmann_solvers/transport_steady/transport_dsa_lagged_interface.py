@@ -31,6 +31,9 @@ Checks:
   DSA_LAG_1G_MAX_ERR, DSA_LAG_MG_MAX_ERR: max |phi / phi_exact - 1| over all nodes and groups.
 """
 
+# The uniform solution fixes the flux independently of acceleration. The 1e-09 limit allows for
+# iteration and roundoff errors.
+
 import os
 import sys
 import numpy as np
@@ -45,15 +48,14 @@ def MPIBarrier():
     MPI.COMM_WORLD.Barrier()
 
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 
 def get_option(name, default):

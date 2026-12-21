@@ -128,18 +128,22 @@ SpatialDiscretization::MakeInternalFaceNodeMappings(const double tolerance) cons
         {
           const int i = cell_mapping.MapFaceNode(f, fi);
           const auto& ivec3 = node_locations[i];
-
+          double best_distance_squared = tolerance;
           for (size_t ai = 0; ai < adj_num_nodes; ++ai)
           {
-            const auto& aivec3 = adj_node_locations[ai];
-            if ((ivec3 - aivec3).NormSquare() < tolerance)
+            const auto distance_squared = (ivec3 - adj_node_locations[ai]).NormSquare();
+            if (distance_squared < best_distance_squared)
             {
+              best_distance_squared = distance_squared;
               face_adj_mapping[fi] = static_cast<int>(ai);
-              break;
+              if (distance_squared == 0.0)
+                break;
             }
           } // for ai
           if (face_adj_mapping[fi] < 0)
-            throw std::logic_error("Face node mapping failed");
+            throw std::logic_error("Face " + std::to_string(f) + " of cell " +
+                                   std::to_string(cell->global_id) +
+                                   " has a node that matches no node of the neighbor cell.");
         } // for fi
       } // if internal face
 
@@ -160,8 +164,7 @@ SpatialDiscretization::CopyVectorWithUnknownScope(const std::vector<double>& fro
                                                   const UnknownManager& to_vec_uk_structure,
                                                   const unsigned int to_vec_uk_id) const
 {
-  const std::string fname = "spatial_discretization::"
-                            "CopyVectorWithUnknownScope";
+  const std::string fname = "Vector copy by unknown";
   const auto& ukmanF = from_vec_uk_structure;
   const auto& ukmanT = to_vec_uk_structure;
   const auto& ukidF = from_vec_uk_id;
@@ -172,7 +175,7 @@ SpatialDiscretization::CopyVectorWithUnknownScope(const std::vector<double>& fro
     const auto& ukB = to_vec_uk_structure.unknowns.at(to_vec_uk_id);
 
     if (ukA.num_components != ukB.num_components)
-      throw std::logic_error(fname + " Unknowns do not have the "
+      throw std::logic_error(fname + ": The unknowns do not have the "
                                      "same number of components");
 
     const size_t num_comps = ukA.num_components;
@@ -254,7 +257,7 @@ SpatialDiscretization::GetSpatialWeightingFunction() const
       return Spherical1DSpatialWeightFunction;
     case CoordinateSystemType::UNDEFINED:
     default:
-      OpenSnLogicalError("Coordinate system undefined.");
+      OpenSnLogicalError("The spatial discretization has an undefined coordinate system.");
   }
 }
 

@@ -9,7 +9,6 @@
 #include <map>
 #include <filesystem>
 #include <memory>
-#include <optional>
 
 namespace opensn
 {
@@ -30,6 +29,14 @@ enum class AGSGroupsetOrder
   ASCENDING = 0,  ///< Groupset 0 first, from high to low energy.
   DESCENDING = 1, ///< The last groupset first, from low to high energy.
   AUTO = 2        ///< Ascending in forward mode and descending in adjoint mode.
+};
+
+/// Convergence check of the across-groupset iteration.
+enum class AGSConvergenceCheck
+{
+  RESIDUAL = 0,  ///< Largest residual of the iterate that a groupset solve starts from.
+  POINTWISE = 1, ///< Largest change of any flux moment relative to the local flux.
+  L2 = 2         ///< Absolute L2 norm of the change of all flux moments.
 };
 
 enum class PhiSTLOption
@@ -71,7 +78,11 @@ struct LBSOptions
 
   LBSRestartOptions restart;
 
+  /// Delayed-neutron precursor treatment. Unless use_precursors_given, this follows whether the
+  /// active cross sections have a fissionable material, and is updated when they change.
   bool use_precursors = true;
+  /// Whether the user gave use_precursors (or its alias delayed_neutrons).
+  bool use_precursors_given = false;
   bool use_src_moments = false;
   bool save_angular_flux = false;
   /// Flag for rebuilding flux moments and outflows from stored angular fluxes in a fixed order.
@@ -81,21 +92,21 @@ struct LBSOptions
 
   bool verbose_inner_iterations = true;
   bool verbose_outer_iterations = true;
-  bool ags_pointwise_convergence = true;
-  /// Maximum across-groupset iterations per transport solve. Unset unless the user sets it; each
-  /// solver then applies its own default.
-  std::optional<unsigned int> max_ags_iterations;
-  double ags_tolerance = 1.0e-6;
-  AGSGroupsetOrder ags_groupset_order = AGSGroupsetOrder::ASCENDING;
 
   double power_default_kappa = 3.20435e-11; // 200MeV to Joule
 
   bool csda_enabled = false;
 
+  /// Transport cross section (1/cm) below which a group of a material is void for the diffusion
+  /// acceleration methods (see DiscreteOrdinatesProblem::GetDSADiffusionCoefficient).
+  double dsa_void_sigma_tr = MultiGroupXS::TRANSPORT_XS_TOLERANCE;
+
   /// Flag for the fused all-at-once GPU scheduler for AAH sweeps (DiscreteOrdinatesProblem only).
   bool fused_aao_sweep = false;
   /// Number of fused runs that may be in flight at once on each rank with fused_aao_sweep.
   unsigned int fused_aao_lanes = 8;
+  /// Additional cap on the thread budget for sweep setup. Zero uses the full budget.
+  unsigned int sweep_setup_threads = 0;
 
   std::string field_function_prefix_option = "prefix";
   std::string field_function_prefix; // Default is empty

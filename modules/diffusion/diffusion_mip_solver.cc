@@ -39,14 +39,13 @@ DiffusionMIPSolver::DiffusionMIPSolver(std::string name,
                     verbose)
 {
   if (sdm_.GetType() != SpatialDiscretizationType::PIECEWISE_LINEAR_DISCONTINUOUS)
-    throw std::logic_error("acceleration::DiffusionMIPSolver can only be used with PWLD.");
+    throw std::logic_error("MIP diffusion requires a PWLD discretization.");
 }
 
 void
 DiffusionMIPSolver::AssembleAand_b_wQpoints(const std::vector<double>& q_vector)
 {
-  const std::string fname = "acceleration::DiffusionMIPSolver::"
-                            "AssembleAand_b_wQpoints";
+  const std::string fname = "MIP diffusion assembly";
   if (A_ == nullptr or rhs_ == nullptr or ksp_ == nullptr)
     throw std::logic_error(fname + ": Some or all PETSc elements are null. "
                                    "Check that Initialize has been called.");
@@ -63,7 +62,6 @@ DiffusionMIPSolver::AssembleAand_b_wQpoints(const std::vector<double>& q_vector)
     const size_t num_faces = cell->faces.size();
     const auto& cell_mapping = sdm_.GetCellMapping(*cell);
     const auto num_nodes = cell_mapping.GetNumNodes();
-    const auto cc_nodes = cell_mapping.GetNodeLocations();
     const auto fe_vol_data = cell_mapping.MakeVolumetricFiniteElementData();
 
     const auto [closure_faces, num_closure_faces] = ComputeClosureFaceData(*cell);
@@ -140,7 +138,6 @@ DiffusionMIPSolver::AssembleAand_b_wQpoints(const std::vector<double>& q_vector)
         {
           const auto& adj_cell = grid_->GetGlobalCell(face.neighbor_id);
           const auto& adj_cell_mapping = sdm_.GetCellMapping(adj_cell);
-          const auto ac_nodes = adj_cell_mapping.GetNodeLocations();
           const size_t acf = Mesh::MapCellFace(*cell, adj_cell, f);
           const double hp = HPerpendicular(adj_cell, acf);
 
@@ -164,8 +161,7 @@ DiffusionMIPSolver::AssembleAand_b_wQpoints(const std::vector<double>& q_vector)
           Vector<PetscInt> adj_idxs(num_face_nodes);
           for (size_t fj = 0; fj < num_face_nodes; ++fj)
           {
-            const auto jp =
-              MapFaceNodeDisc(*cell, adj_cell, cc_nodes, ac_nodes, f, acf, fj); // j-plus
+            const auto jp = MapFaceNodeDisc(*cell, adj_cell, f, acf, fj); // j-plus
             adj_idxs(fj) = static_cast<PetscInt>(sdm_.MapDOF(adj_cell, jp, uk_man_, 0, g));
           }
 
@@ -417,7 +413,7 @@ DiffusionMIPSolver::AssembleAand_b_wQpoints(const std::vector<double>& q_vector)
     PetscBool symmetry = PETSC_FALSE;
     OpenSnPETScCall(MatIsSymmetric(A_, 1.0e-6, &symmetry));
     if (symmetry == PETSC_FALSE)
-      throw std::logic_error(fname + ":Symmetry check failed");
+      throw std::logic_error(fname + ": The matrix symmetry check failed.");
   }
 
   OpenSnPETScCall(KSPSetOperators(ksp_, A_, A_));
@@ -435,8 +431,7 @@ DiffusionMIPSolver::AssembleAand_b_wQpoints(const std::vector<double>& q_vector)
 void
 DiffusionMIPSolver::Assemble_b_wQpoints(const std::vector<double>& q_vector)
 {
-  const std::string fname = "acceleration::DiffusionMIPSolver::"
-                            "AssembleAand_b_wQpoints";
+  const std::string fname = "MIP diffusion assembly";
   if (A_ == nullptr or rhs_ == nullptr or ksp_ == nullptr)
     throw std::logic_error(fname + ": Some or all PETSc elements are null. "
                                    "Check that Initialize has been called.");
@@ -635,8 +630,7 @@ DiffusionMIPSolver::Assemble_b_wQpoints(const std::vector<double>& q_vector)
 void
 DiffusionMIPSolver::AssembleAand_b(const std::vector<double>& q_vector)
 {
-  const std::string fname = "acceleration::DiffusionMIPSolver::"
-                            "AssembleAand_b";
+  const std::string fname = "MIP diffusion assembly";
   if (A_ == nullptr or rhs_ == nullptr or ksp_ == nullptr)
     throw std::logic_error(fname + ": Some or all PETSc elements are null. "
                                    "Check that Initialize has been called.");
@@ -652,7 +646,6 @@ DiffusionMIPSolver::AssembleAand_b(const std::vector<double>& q_vector)
     const size_t num_faces = cell->faces.size();
     const auto& cell_mapping = sdm_.GetCellMapping(*cell);
     const auto num_nodes = cell_mapping.GetNumNodes();
-    const auto cc_nodes = cell_mapping.GetNodeLocations();
     const auto& unit_cell_matrices = unit_cell_matrices_[cell->local_id];
 
     const auto& intV_gradshapeI_gradshapeJ = unit_cell_matrices.intV_gradshapeI_gradshapeJ;
@@ -719,7 +712,6 @@ DiffusionMIPSolver::AssembleAand_b(const std::vector<double>& q_vector)
         {
           const auto& adj_cell = grid_->GetGlobalCell(face.neighbor_id);
           const auto& adj_cell_mapping = sdm_.GetCellMapping(adj_cell);
-          const auto ac_nodes = adj_cell_mapping.GetNodeLocations();
           const size_t acf = Mesh::MapCellFace(*cell, adj_cell, f);
           const double hp = HPerpendicular(adj_cell, acf);
 
@@ -743,8 +735,7 @@ DiffusionMIPSolver::AssembleAand_b(const std::vector<double>& q_vector)
           Vector<PetscInt> adj_idxs(num_face_nodes);
           for (size_t fj = 0; fj < num_face_nodes; ++fj)
           {
-            const auto jp =
-              MapFaceNodeDisc(*cell, adj_cell, cc_nodes, ac_nodes, f, acf, fj); // j-plus
+            const auto jp = MapFaceNodeDisc(*cell, adj_cell, f, acf, fj); // j-plus
             adj_idxs(fj) = static_cast<PetscInt>(sdm_.MapDOF(adj_cell, jp, uk_man_, 0, g));
           }
 
@@ -950,7 +941,7 @@ DiffusionMIPSolver::AssembleAand_b(const std::vector<double>& q_vector)
     PetscBool symmetry = PETSC_FALSE;
     OpenSnPETScCall(MatIsSymmetric(A_, 1.0e-6, &symmetry));
     if (symmetry == PETSC_FALSE)
-      throw std::logic_error(fname + ":Symmetry check failed");
+      throw std::logic_error(fname + ": The matrix symmetry check failed.");
   }
 
   OpenSnPETScCall(KSPSetOperators(ksp_, A_, A_));
@@ -968,8 +959,7 @@ DiffusionMIPSolver::AssembleAand_b(const std::vector<double>& q_vector)
 void
 DiffusionMIPSolver::Assemble_b(const std::vector<double>& q_vector)
 {
-  const std::string fname = "acceleration::DiffusionMIPSolver::"
-                            "Assemble_b";
+  const std::string fname = "MIP diffusion source assembly";
   if (A_ == nullptr or rhs_ == nullptr or ksp_ == nullptr)
     throw std::logic_error(fname + ": Some or all PETSc elements are null. "
                                    "Check that Initialize has been called.");
@@ -1119,8 +1109,7 @@ DiffusionMIPSolver::Assemble_b(const std::vector<double>& q_vector)
 void
 DiffusionMIPSolver::Assemble_b(Vec petsc_q_vector)
 {
-  const std::string fname = "acceleration::DiffusionMIPSolver::"
-                            "Assemble_b";
+  const std::string fname = "MIP diffusion source assembly";
   if (A_ == nullptr or rhs_ == nullptr or ksp_ == nullptr)
     throw std::logic_error(fname + ": Some or all PETSc elements are null. "
                                    "Check that Initialize has been called.");
@@ -1294,8 +1283,7 @@ DiffusionMIPSolver::HPerpendicular(const Cell& cell, unsigned int f)
   };
 
   if (options.h_perp_convention != "cell" and options.h_perp_convention != "face_side")
-    throw std::invalid_argument("acceleration::DiffusionMIPSolver::HPerpendicular: unknown "
-                                "h_perp_convention '" +
+    throw std::invalid_argument("MIP diffusion: unknown h_perp_convention '" +
                                 options.h_perp_convention + "' (expected 'cell' or 'face_side')");
 
   // "face_side": the face-dependent orthogonal length (3V/A_f tet, V/A_f hex, ...), capped by
@@ -1342,8 +1330,8 @@ DiffusionMIPSolver::HPerpendicular(const Cell& cell, unsigned int f)
       hp = 6 * volume / surface_area;
   } // Polyhedron
   else
-    throw std::logic_error("acceleration::DiffusionMIPSolver::HPerpendicular: "
-                           "Unsupported cell type in call to HPerpendicular");
+    throw std::logic_error(
+      "MIP diffusion: the perpendicular cell length is not defined for this cell type.");
 
   return hp;
 }
@@ -1399,31 +1387,26 @@ DiffusionMIPSolver::PolygonPenaltyScale() const
 }
 
 int
-DiffusionMIPSolver::MapFaceNodeDisc(const Cell& cur_cell,
-                                    const Cell& adj_cell,
-                                    const std::vector<Vector3>& cc_node_locs,
-                                    const std::vector<Vector3>& ac_node_locs,
-                                    size_t ccf,
-                                    size_t acf,
-                                    size_t ccfi,
-                                    double epsilon)
+DiffusionMIPSolver::MapFaceNodeDisc(
+  const Cell& cur_cell, const Cell& adj_cell, size_t ccf, size_t acf, size_t ccfi)
 {
   const auto& cur_cell_mapping = sdm_.GetCellMapping(cur_cell);
   const auto& adj_cell_mapping = sdm_.GetCellMapping(adj_cell);
 
   const int i = cur_cell_mapping.MapFaceNode(ccf, ccfi);
-  const auto& node_i_loc = cc_node_locs[i];
+  // PWLD nodes are the cell vertices, so the vertex ID identifies a node exactly.
+  const auto vertex = cur_cell.vertex_ids[i];
 
   const size_t adj_face_num_nodes = adj_cell_mapping.GetNumFaceNodes(acf);
 
   for (size_t fj = 0; fj < adj_face_num_nodes; ++fj)
   {
     const int j = adj_cell_mapping.MapFaceNode(acf, fj);
-    if ((node_i_loc - ac_node_locs[j]).NormSquare() < epsilon)
+    if (adj_cell.vertex_ids[j] == vertex)
       return j;
   }
 
-  throw std::logic_error("acceleration::DiffusionMIPSolver::MapFaceNodeDisc: Mapping failure.");
+  throw std::logic_error("MIP diffusion: a face node could not be mapped to the neighbor cell.");
 }
 
 } // namespace opensn

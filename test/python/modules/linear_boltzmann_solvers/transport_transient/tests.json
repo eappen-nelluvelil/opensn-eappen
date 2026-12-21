@@ -1,5 +1,60 @@
 [
   {
+    "file": "transient_balance_solve_time.py",
+    "comment": "A pulsed source at the Crank-Nicolson midpoint has the same strength in the balance report as in the transport solve.",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CALLBACK_PRODUCTION=",
+        "goldvalue": 2.0,
+        "abs_tol": 1e-11
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CALLBACK_INVENTORY_RESIDUAL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transient_balance_large_reflecting_currents.py",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "Reflecting currents cancel before computing particle balance"
+      }
+    ]
+  },
+  {
+    "file": "transient_leakage_stage.py",
+    "comment": "Crank-Nicolson leakage uses the same time for incoming and outgoing currents.",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "STAGE_LEAKAGE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transient_moment_inflow.py",
+    "comment": "Balance and net leakage exclude the incident flux ignored by a source-moment solve.",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MOMENT_INFLOW_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
     "file": "transient_time_dependent_boundary.py",
     "comment": "Time-dependent isotropic and arbitrary boundary conditions",
     "num_procs": 4,
@@ -91,9 +146,14 @@
     ]
   },
   {
-    "file": "transient_time_dependent_boundary_cbc.py",
+    "file": "transient_time_dependent_boundary.py",
+    "outfileprefix": "transient_time_dependent_boundary_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "Time-dependent isotropic and arbitrary boundary conditions (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -196,9 +256,14 @@
     ]
   },
   {
-    "file": "transient_2d_mixed_time_dependent_bcs_cbc.py",
+    "file": "transient_2d_mixed_time_dependent_bcs.py",
+    "outfileprefix": "transient_2d_mixed_time_dependent_bcs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "2D mixed time-dependent boundary conditions (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -220,13 +285,30 @@
         "wordnum": 1,
         "gold": 0.08186206556045,
         "abs_tol": 1e-08
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_BALANCE",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_PSI_MOMENT_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
       }
     ]
   },
   {
-    "file": "transient_3d_mixed_time_dependent_bcs_cbc.py",
-    "comment": "3D mixed time-dependent boundary conditions (CBC)",
+    "file": "transient_3d_mixed_time_dependent_bcs.py",
+    "comment": "3D mixed time-dependent boundary conditions on GPUs (AAH, fused all-at-once)",
+    "outfileprefix": "transient_3d_mixed_time_dependent_bcs_fused_gpu",
     "num_procs": 4,
+    "requires_gpu": true,
+    "args": ["use_gpus=True", "fused_aao_sweep=True"],
     "checks": [
       {
         "type": "FloatCompare",
@@ -234,6 +316,53 @@
         "wordnum": 1,
         "gold": 0.08186206556045,
         "abs_tol": 1e-08
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_BALANCE",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_PSI_MOMENT_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_3d_mixed_time_dependent_bcs.py",
+    "outfileprefix": "transient_3d_mixed_time_dependent_bcs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D mixed time-dependent boundary conditions (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_MAX_PHI",
+        "wordnum": 1,
+        "gold": 0.08186206556045,
+        "abs_tol": 1e-08
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_BALANCE",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TD_MIXED_3D_PSI_MOMENT_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
       }
     ]
   },
@@ -252,9 +381,14 @@
     ]
   },
   {
-    "file": "transient_2d_adjacent_reflecting_arbitrary_bcs_cbc.py",
+    "file": "transient_2d_adjacent_reflecting_arbitrary_bcs.py",
+    "outfileprefix": "transient_2d_adjacent_reflecting_arbitrary_bcs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "2D adjacent reflecting and arbitrary boundary conditions (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -280,9 +414,14 @@
     ]
   },
   {
-    "file": "transient_3d_adjacent_reflecting_arbitrary_bcs_cbc.py",
+    "file": "transient_3d_adjacent_reflecting_arbitrary_bcs.py",
+    "outfileprefix": "transient_3d_adjacent_reflecting_arbitrary_bcs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "3D adjacent reflecting and arbitrary boundary conditions (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -308,9 +447,14 @@
     ]
   },
   {
-    "file": "transient_2d_opposing_reflecting_arbitrary_bcs_cbc.py",
+    "file": "transient_2d_opposing_reflecting_arbitrary_bcs.py",
+    "outfileprefix": "transient_2d_opposing_reflecting_arbitrary_bcs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "2D opposing reflecting and arbitrary boundary conditions (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -336,9 +480,14 @@
     ]
   },
   {
-    "file": "transient_3d_opposing_reflecting_arbitrary_bcs_cbc.py",
+    "file": "transient_3d_opposing_reflecting_arbitrary_bcs.py",
+    "outfileprefix": "transient_3d_opposing_reflecting_arbitrary_bcs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "3D opposing reflecting and arbitrary boundary conditions (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -364,9 +513,32 @@
     ]
   },
   {
-    "file": "transient_init_from_steady_restart_cbc.py",
+    "file": "transient_ic_restart_stale_psi.py",
+    "comment": "A steady restart without usable angular flux replaces the angular flux of an earlier solve, on the same and on another partition",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "ErrorCode",
+        "error_code": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "StalePsiOK=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "transient_init_from_steady_restart.py",
+    "outfileprefix": "transient_init_from_steady_restart_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "Transient initial condition loaded directly from a steady-state restart (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -381,6 +553,25 @@
     "file": "transient_precursors_from_steady_restart.py",
     "comment": "Delayed precursor transient initialized from a steady-state restart",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "PRECURSOR_RESTART_IC_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_precursors_from_steady_restart.py",
+    "outfileprefix": "transient_precursors_from_steady_restart_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Delayed precursor transient initialized from a steady-state restart (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -460,23 +651,28 @@
     ]
   },
   {
-    "file": "transient_precursors_from_steady_restart_cbc.py",
-    "comment": "Delayed precursor transient initialized from a steady-state restart (CBC)",
+    "file": "transient_keigen_1d_theta_precursor_scaling.py",
+    "comment": "1D delayed fission source theta-sensitivity is dominated by pre-existing precursor decay (TransientSourceFunction check)",
     "num_procs": 4,
     "checks": [
       {
         "type": "FloatCompare",
-        "key": "PRECURSOR_RESTART_IC_PASS",
+        "key": "DELAYED_THETA_RATIO",
         "wordnum": 1,
         "gold": 1,
-        "abs_tol": 1e-12
+        "abs_tol": 0.01
       }
     ]
   },
   {
     "file": "transient_keigen_1d_theta_precursor_scaling.py",
-    "comment": "1D delayed fission source theta-sensitivity is dominated by pre-existing precursor decay (TransientSourceFunction check)",
+    "outfileprefix": "transient_keigen_1d_theta_precursor_scaling_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "1D delayed fission source theta-sensitivity is dominated by pre-existing precursor decay (TransientSourceFunction check) (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -502,9 +698,47 @@
     ]
   },
   {
+    "file": "transient_init_zero_absorber_source.py",
+    "outfileprefix": "transient_init_zero_absorber_source_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Zero-init transient: 1D absorber with constant source (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "ZERO_INIT_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_init_steady_state_source.py",
     "comment": "Steady-state source init: 1D absorber consistency",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "STEADY_INIT_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_init_steady_state_source.py",
+    "outfileprefix": "transient_init_steady_state_source_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Steady-state source init: 1D absorber consistency (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -530,9 +764,108 @@
     ]
   },
   {
-    "file": "transient_zero_1d_restart_cbc.py",
+    "file": "transient_zero_1d_restart.py",
+    "comment": "1D 2-group scattered transient restart on GPUs (AAH) reproduces a continuous four-step solve",
+    "outfileprefix": "transient_zero_1d_restart_gpu",
+    "num_procs": 4,
+    "requires_gpu": true,
+    "args": ["use_gpus=True"],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_RESTART_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_state_lagged_psi.py",
+    "comment": "initial_state=\"zero\" resets the lagged reflecting-boundary flux: a step from it equals a new problem's step bit for bit",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "HISTORY_LAGGED_REL_CHANGE",
+        "wordnum": 1,
+        "gold": 1.0,
+        "abs_tol": 1e-3
+      },
+      {
+        "type": "FloatCompare",
+        "key": "ZERO_STATE_REL_DIFF",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_restart_quadrature.py",
+    "comment": "Reject restart angular flux written with a different quadrature of the same size",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "RESTART_QUAD_REFUSALS",
+        "wordnum": 1,
+        "gold": 2,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_restart_rank_local_error.py",
+    "comment": "A transient restart whose angular flux fails to read on one rank only is refused on every rank without setting the angular flux; the intact restart sets all of it",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "RANK_LOCAL_RESTART_ERROR_RANKS_RAISED",
+        "wordnum": 1,
+        "gold": 2,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RANK_LOCAL_RESTART_ERROR_PSI_MAX",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-14
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RANK_LOCAL_RESTART_WRITTEN_PSI_NONZERO",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RANK_LOCAL_RESTART_VALID_PSI_SIZES_MATCH",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RANK_LOCAL_RESTART_VALID_PSI_MAX_ABS_DIFF",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-14
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_1d_restart.py",
+    "outfileprefix": "transient_zero_1d_restart_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "1D 2-group scattered transient restart reproduces a continuous four-step solve (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -558,9 +891,47 @@
     ]
   },
   {
+    "file": "transient_init_time_dependent_source.py",
+    "outfileprefix": "transient_init_time_dependent_source_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Time-dependent source init: 1D absorber step consistency (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TD_INIT_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_init_precursor_decay.py",
     "comment": "Delayed precursor decay check with source removal",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "PRECURSOR_DECAY_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_init_precursor_decay.py",
+    "outfileprefix": "transient_init_precursor_decay_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Delayed precursor decay check with source removal (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -586,8 +957,45 @@
     ]
   },
   {
+    "file": "transient_init_leakage_pulse_decay.py",
+    "outfileprefix": "transient_init_leakage_pulse_decay_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Leakage sanity: vacuum boundaries with source removal (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "LEAKAGE_DECAY_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_zero_3d_1g_pulse_inf_med.py",
     "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient pulse",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi(3s) = ",
+        "goldvalue": 5.05127,
+        "abs_tol": 5e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_3d_1g_pulse_inf_med.py",
+    "outfileprefix": "transient_zero_3d_1g_pulse_inf_med_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient pulse (CBC)",
     "num_procs": 4,
     "weight_class": "intermediate",
     "checks": [
@@ -614,6 +1022,24 @@
     ]
   },
   {
+    "file": "transient_zero_3d_1g_v1_inf_med.py",
+    "outfileprefix": "transient_zero_3d_1g_v1_inf_med_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient (CBC)",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi(1s) = ",
+        "goldvalue": 2.330960,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
     "file": "transient_zero_3d_2g_inf_med_downscatter.py",
     "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient",
     "num_procs": 4,
@@ -622,13 +1048,37 @@
       {
         "type": "KeyValuePair",
         "key": "Max phi0(2s) = ",
-        "goldvalue": 3.658193,
+        "goldvalue": 3.658191,
         "abs_tol": 1e-06
       },
       {
         "type": "KeyValuePair",
         "key": "Max phi1(2s) = ",
-        "goldvalue": 1.027354,
+        "goldvalue": 1.027355,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_3d_2g_inf_med_downscatter.py",
+    "outfileprefix": "transient_zero_3d_2g_inf_med_downscatter_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient (CBC)",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi0(2s) = ",
+        "goldvalue": 3.658191,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi1(2s) = ",
+        "goldvalue": 1.027355,
         "abs_tol": 1e-06
       }
     ]
@@ -636,6 +1086,24 @@
   {
     "file": "transient_zero_3d_1g_v0.5_inf_med.py",
     "comment": "3D unstructured mesh, 1 group, vel = 0.5, zero-init transient",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi(2s) = ",
+        "goldvalue": 0.889724,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_3d_1g_v0.5_inf_med.py",
+    "outfileprefix": "transient_zero_3d_1g_v0.5_inf_med_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 1 group, vel = 0.5, zero-init transient (CBC)",
     "num_procs": 4,
     "weight_class": "intermediate",
     "checks": [
@@ -662,8 +1130,44 @@
     ]
   },
   {
+    "file": "transient_zero_3d_1g_v1_inf_med_swap.py",
+    "outfileprefix": "transient_zero_3d_1g_v1_inf_med_swap_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient, swap xs at 0.5s (CBC)",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi(1s) = ",
+        "goldvalue": 1.706130,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
     "file": "transient_zero_3d_1g_v2_inf_med.py",
     "comment": "3D unstructured mesh, 1 group, vel = 2.0, zero-init transient",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi(1s) = ",
+        "goldvalue": 3.184792,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_3d_1g_v2_inf_med.py",
+    "outfileprefix": "transient_zero_3d_1g_v2_inf_med_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 1 group, vel = 2.0, zero-init transient (CBC)",
     "num_procs": 4,
     "weight_class": "intermediate",
     "checks": [
@@ -684,13 +1188,37 @@
       {
         "type": "KeyValuePair",
         "key": "Max phi0(1s) = ",
-        "goldvalue": 1.978816,
+        "goldvalue": 1.939573,
         "abs_tol": 1e-06
       },
       {
         "type": "KeyValuePair",
         "key": "Max phi1(1s) = ",
-        "goldvalue": 0.394171,
+        "goldvalue": 0.384769,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_3d_2g_inf_med_downscatter_swap.py",
+    "outfileprefix": "transient_zero_3d_2g_inf_med_downscatter_swap_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient, swap xs at 0.5s (CBC)",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi0(1s) = ",
+        "goldvalue": 1.939573,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi1(1s) = ",
+        "goldvalue": 0.384769,
         "abs_tol": 1e-06
       }
     ]
@@ -716,7 +1244,11 @@
     ]
   },
   {
-    "file": "transient_zero_3d_2g_inf_med_pydrvr_cbc.py",
+    "file": "transient_zero_3d_2g_inf_med_pydrvr.py",
+    "outfileprefix": "transient_zero_3d_2g_inf_med_pydrvr_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient, Python time step loop (CBC)",
     "num_procs": 4,
     "weight_class": "intermediate",
@@ -724,13 +1256,13 @@
       {
         "type": "KeyValuePair",
         "key": "Max phi0 = ",
-        "goldvalue": 3.672537,
-        "abs_tol": 5e-06
+        "goldvalue": 3.672557,
+        "abs_tol": 1e-06
       },
       {
         "type": "KeyValuePair",
         "key": "Max phi1 = ",
-        "goldvalue": 1.035548,
+        "goldvalue": 1.035553,
         "abs_tol": 1e-06
       }
     ]
@@ -738,6 +1270,30 @@
   {
     "file": "transient_zero_3d_2g_inf_med_pydrvr_ramp_dt.py",
     "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient, Python time step loop, ramp dt",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi0 = ",
+        "goldvalue": 3.675006,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max phi1 = ",
+        "goldvalue": 1.035546,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_zero_3d_2g_inf_med_pydrvr_ramp_dt.py",
+    "outfileprefix": "transient_zero_3d_2g_inf_med_pydrvr_ramp_dt_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient, Python time step loop, ramp dt (CBC)",
     "num_procs": 4,
     "weight_class": "intermediate",
     "checks": [
@@ -769,10 +1325,14 @@
     ]
   },
   {
-    "file": "transient_zero_3d_openmc_xs_cbc.py",
+    "file": "transient_zero_3d_openmc_xs.py",
+    "outfileprefix": "transient_zero_3d_openmc_xs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "3D orthogonal mesh, 30 group, zero-init transient, OpenMC cross sections (CBC)",
     "num_procs": 4,
-    "weight_class": "intermediate",
+    "weight_class": "short",
     "checks": [
       {
         "type": "KeyValuePair",
@@ -797,9 +1357,14 @@
     ]
   },
   {
-    "file": "transient_keigen_1d_precursor_decay_analytic_cbc.py",
+    "file": "transient_keigen_1d_precursor_decay_analytic.py",
+    "outfileprefix": "transient_keigen_1d_precursor_decay_analytic_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "1D delayed precursor decay: exact 0-D eigendecomposition reference for critical-to-subcritical XS swap (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -825,9 +1390,14 @@
     ]
   },
   {
-    "file": "transient_keigen_3d_delayed_analytic.py",
-    "comment": "3D delayed analytic point-kinetics check",
+    "file": "transient_keigen_3d_prompt_analytic.py",
+    "outfileprefix": "transient_keigen_3d_prompt_analytic_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D prompt-only analytic exponential check (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -839,9 +1409,75 @@
     ]
   },
   {
+    "file": "transient_keigen_3d_delayed_analytic.py",
+    "comment": "3D delayed analytic point-kinetics check",
+    "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 5e-4
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_delayed_analytic.py",
+    "outfileprefix": "transient_keigen_3d_delayed_analytic_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D delayed analytic point-kinetics check (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 0.0005
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_1d_delayed_prke_vs_stk.py",
     "comment": "1D delayed homogeneous step: PRKE vs space-time kinetics",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "PRKE_STK_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_1d_delayed_prke_vs_stk.py",
+    "outfileprefix": "transient_keigen_1d_delayed_prke_vs_stk_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "1D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -881,6 +1517,25 @@
     ]
   },
   {
+    "file": "transient_keigen_1d_delayed_fission_prod_count.py",
+    "outfileprefix": "transient_keigen_1d_delayed_fission_prod_count_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "1D delayed fission production invariant to precursor count (1p vs 2p) (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "K_PRECURSOR_FPROD_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_1d_precursor_count_xs_swap.py",
     "comment": "1D delayed transient XS swap across fissionability and precursor counts",
     "num_procs": 4,
@@ -895,9 +1550,14 @@
     ]
   },
   {
-    "file": "transient_keigen_1d_precursor_count_xs_swap_cbc.py",
+    "file": "transient_keigen_1d_precursor_count_xs_swap.py",
+    "outfileprefix": "transient_keigen_1d_precursor_count_xs_swap_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "1D delayed transient XS swap across fissionability and precursor counts (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -923,9 +1583,14 @@
     ]
   },
   {
-    "file": "transient_init_precursor_count_xs_swap_cbc.py",
+    "file": "transient_init_precursor_count_xs_swap.py",
+    "outfileprefix": "transient_init_precursor_count_xs_swap_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "1D prompt-to-delayed transient XS swap from 0 to 2 precursor families (CBC)",
     "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -951,9 +1616,47 @@
     ]
   },
   {
+    "file": "transient_keigen_2d_delayed_prke_vs_stk_2p.py",
+    "outfileprefix": "transient_keigen_2d_delayed_prke_vs_stk_2p_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "2D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "PRKE_STK_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_3d_delayed_prke_vs_stk_2p.py",
     "comment": "3D delayed homogeneous step: PRKE vs space-time kinetics",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "PRKE_STK_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_delayed_prke_vs_stk_2p.py",
+    "outfileprefix": "transient_keigen_3d_delayed_prke_vs_stk_2p_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -993,6 +1696,25 @@
     ]
   },
   {
+    "file": "transient_keigen_3d_delayed_prke_vs_stk_2p_callbacks.py",
+    "outfileprefix": "transient_keigen_3d_delayed_prke_vs_stk_2p_callbacks_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "PRKE_STK_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_3d_6g_delayed_step_nu_sigma_f.py",
     "comment": "3D 6g, 2-precursor delayed step nu_sigma_f",
     "num_procs": 4,
@@ -1014,9 +1736,109 @@
     ]
   },
   {
+    "file": "transient_keigen_3d_6g_delayed_step_nu_sigma_f.py",
+    "outfileprefix": "transient_keigen_3d_6g_delayed_step_nu_sigma_f_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D 6g, 2-precursor delayed step nu_sigma_f (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "FP_RATIO_ACTUAL",
+        "wordnum": 1,
+        "gold": 1.2,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_delayed_analytic.py",
+    "comment": "3D delayed analytic point-kinetics check on GPUs (AAH, all-at-once)",
+    "outfileprefix": "transient_keigen_3d_delayed_analytic_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": ["use_gpus=True"],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 5e-4
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_delayed_analytic.py",
+    "comment": "3D delayed analytic point-kinetics check on GPUs (AAH, fused all-at-once)",
+    "outfileprefix": "transient_keigen_3d_delayed_analytic_fused_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": ["use_gpus=True", "fused_aao_sweep=True"],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "ANALYTIC_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 5e-4
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_3d_2g_prompt_step_xs.py",
     "comment": "3D 2g prompt-only step xs swap",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "FP_RATIO_ACTUAL",
+        "wordnum": 1,
+        "gold": 1.2,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_2g_prompt_step_xs.py",
+    "outfileprefix": "transient_keigen_3d_2g_prompt_step_xs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D 2g prompt-only step xs swap (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -1056,9 +1878,54 @@
     ]
   },
   {
+    "file": "transient_keigen_2d_2g_prompt_combine_velocities.py",
+    "outfileprefix": "transient_keigen_2d_2g_prompt_combine_velocities_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "2D 2g prompt combine xs with group-wise velocities (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "FP_RATIO_ACTUAL",
+        "wordnum": 1,
+        "gold": 2.2,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_2d_prompt_ramp_xs.py",
     "comment": "2D prompt-only ramp xs",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_2d_prompt_ramp_xs.py",
+    "outfileprefix": "transient_keigen_2d_prompt_ramp_xs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "2D prompt-only ramp xs (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -1084,9 +1951,47 @@
     ]
   },
   {
+    "file": "transient_keigen_3d_delayed_ramp_xs.py",
+    "outfileprefix": "transient_keigen_3d_delayed_ramp_xs_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D delayed ramp xs with point-kinetics reference (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_3d_delayed_stiff_dt_sensitivity.py",
     "comment": "3D delayed stiff precursor dt",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_delayed_stiff_dt_sensitivity.py",
+    "outfileprefix": "transient_keigen_3d_delayed_stiff_dt_sensitivity_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D delayed stiff precursor dt (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -1119,9 +2024,54 @@
     ]
   },
   {
+    "file": "transient_keigen_2d_2g_delayed_step.py",
+    "outfileprefix": "transient_keigen_2d_2g_delayed_step_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "2D 2g delayed xs step (ratio) (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "FP_RATIO_ACTUAL",
+        "wordnum": 1,
+        "gold": 1.2,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_1d_prompt_step.py",
     "comment": "1D prompt-only xs step",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "FP_RATIO_ACTUAL",
+        "wordnum": 1,
+        "gold": 1.2,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_1d_prompt_step.py",
+    "outfileprefix": "transient_keigen_1d_prompt_step_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "1D prompt-only xs step (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -1161,9 +2111,61 @@
     ]
   },
   {
+    "file": "transient_keigen_3d_prompt_mid_step_swap.py",
+    "outfileprefix": "transient_keigen_3d_prompt_mid_step_swap_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D prompt mid-step XS swap (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TIME_AT_SWAP",
+        "wordnum": 1,
+        "gold": 0.07,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "FloatCompare",
+        "key": "FP_RATIO_AT_SWAP",
+        "wordnum": 1,
+        "gold": 1.2,
+        "abs_tol": 0.0001
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
     "file": "transient_keigen_3d_prompt_bc_leakage.py",
     "comment": "3D prompt leakage vs reflecting boundary",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_OK",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_keigen_3d_prompt_bc_leakage.py",
+    "outfileprefix": "transient_keigen_3d_prompt_bc_leakage_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D prompt leakage vs reflecting boundary (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -1190,385 +2192,11 @@
     ]
   },
   {
-    "file": "transient_init_leakage_pulse_decay_cbc.py",
-    "comment": "Leakage sanity: vacuum boundaries with source removal (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "LEAKAGE_DECAY_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_init_precursor_decay_cbc.py",
-    "comment": "Delayed precursor decay check with source removal (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "PRECURSOR_DECAY_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_init_steady_state_source_cbc.py",
-    "comment": "Steady-state source init: 1D absorber consistency (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "STEADY_INIT_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_init_time_dependent_source_cbc.py",
-    "comment": "Time-dependent source init: 1D absorber step consistency (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "TD_INIT_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_init_zero_absorber_source_cbc.py",
-    "comment": "Zero-init transient: 1D absorber with constant source (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "ZERO_INIT_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_1d_delayed_fission_prod_count_cbc.py",
-    "comment": "1D delayed fission production invariant to precursor count (1p vs 2p) (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "K_PRECURSOR_FPROD_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_1d_delayed_prke_vs_stk_cbc.py",
-    "comment": "1D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "PRKE_STK_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_1d_prompt_step_cbc.py",
-    "comment": "1D prompt-only xs step (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "FP_RATIO_ACTUAL",
-        "wordnum": 1,
-        "gold": 1.2,
-        "abs_tol": 1e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_1d_theta_precursor_scaling_cbc.py",
-    "comment": "1D delayed fission source theta-sensitivity is dominated by pre-existing precursor decay (TransientSourceFunction check) (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "DELAYED_THETA_RATIO",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 0.01
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_2d_2g_delayed_step_cbc.py",
-    "comment": "2D 2g delayed xs step (ratio) (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "FP_RATIO_ACTUAL",
-        "wordnum": 1,
-        "gold": 1.2,
-        "abs_tol": 1e-06
-      },
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_2d_2g_prompt_combine_velocities_cbc.py",
-    "comment": "2D 2g prompt combine xs with group-wise velocities (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "FP_RATIO_ACTUAL",
-        "wordnum": 1,
-        "gold": 2.2,
-        "abs_tol": 1e-06
-      },
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_2d_delayed_prke_vs_stk_2p_cbc.py",
-    "comment": "2D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "PRKE_STK_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_2d_prompt_ramp_xs_cbc.py",
-    "comment": "2D prompt-only ramp xs (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_2g_prompt_step_xs_cbc.py",
-    "comment": "3D 2g prompt-only step xs swap (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "FP_RATIO_ACTUAL",
-        "wordnum": 1,
-        "gold": 1.2,
-        "abs_tol": 1e-06
-      },
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_6g_delayed_step_nu_sigma_f_cbc.py",
-    "comment": "3D 6g, 2-precursor delayed step nu_sigma_f (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "FP_RATIO_ACTUAL",
-        "wordnum": 1,
-        "gold": 1.2,
-        "abs_tol": 1e-06
-      },
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_delayed_analytic_cbc.py",
-    "comment": "3D delayed analytic point-kinetics check (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "ANALYTIC_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_delayed_prke_vs_stk_2p_callbacks_cbc.py",
-    "comment": "3D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "PRKE_STK_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_delayed_prke_vs_stk_2p_cbc.py",
-    "comment": "3D delayed homogeneous step: PRKE vs space-time kinetics (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "PRKE_STK_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_delayed_ramp_xs_cbc.py",
-    "comment": "3D delayed ramp xs with point-kinetics reference (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_delayed_stiff_dt_sensitivity_cbc.py",
-    "comment": "3D delayed stiff precursor dt (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_prompt_analytic_cbc.py",
-    "comment": "3D prompt-only analytic exponential check (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "ANALYTIC_PASS",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_prompt_bc_leakage_cbc.py",
-    "comment": "3D prompt leakage vs reflecting boundary (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_keigen_3d_prompt_mid_step_swap_cbc.py",
-    "comment": "3D prompt mid-step XS swap (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "FloatCompare",
-        "key": "TIME_AT_SWAP",
-        "wordnum": 1,
-        "gold": 0.07,
-        "abs_tol": 1e-10
-      },
-      {
-        "type": "FloatCompare",
-        "key": "FP_RATIO_AT_SWAP",
-        "wordnum": 1,
-        "gold": 1.2,
-        "abs_tol": 0.0001
-      },
-      {
-        "type": "FloatCompare",
-        "key": "TRANSIENT_OK",
-        "wordnum": 1,
-        "gold": 1,
-        "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_1g_pulse_inf_med_cbc.py",
-    "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient pulse (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi(3s) = ",
-        "goldvalue": 5.05127,
-        "abs_tol": 5e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_1g_ramp_source_analytic_cbc.py",
+    "file": "transient_zero_3d_1g_ramp_source_analytic.py",
+    "outfileprefix": "transient_zero_3d_1g_ramp_source_analytic_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "Zero-mode transient with ramped source and analytic check (CBC)",
     "num_procs": 4,
     "weight_class": "intermediate",
@@ -1579,121 +2207,6 @@
         "wordnum": 1,
         "gold": 1,
         "abs_tol": 1e-12
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_1g_v0.5_inf_med_cbc.py",
-    "comment": "3D unstructured mesh, 1 group, vel = 0.5, zero-init transient (CBC)",
-    "num_procs": 4,
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi(2s) = ",
-        "goldvalue": 0.889725,
-        "abs_tol": 5e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_1g_v1_inf_med_cbc.py",
-    "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi(1s) = ",
-        "goldvalue": 2.330956,
-        "abs_tol": 5e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_1g_v1_inf_med_swap_cbc.py",
-    "comment": "3D unstructured mesh, 1 group, vel = 1.0, zero-init transient, swap xs at 0.5s (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi(1s) = ",
-        "goldvalue": 1.736077,
-        "abs_tol": 5e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_1g_v2_inf_med_cbc.py",
-    "comment": "3D unstructured mesh, 1 group, vel = 2.0, zero-init transient (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi(1s) = ",
-        "goldvalue": 3.184793,
-        "abs_tol": 5e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_2g_inf_med_downscatter_cbc.py",
-    "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi0(2s) = ",
-        "goldvalue": 3.658193,
-        "abs_tol": 5e-06
-      },
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi1(2s) = ",
-        "goldvalue": 1.027354,
-        "abs_tol": 1e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_2g_inf_med_downscatter_swap_cbc.py",
-    "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient, swap xs at 0.5s (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi0(1s) = ",
-        "goldvalue": 1.978816,
-        "abs_tol": 1e-06
-      },
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi1(1s) = ",
-        "goldvalue": 0.394171,
-        "abs_tol": 1e-06
-      }
-    ]
-  },
-  {
-    "file": "transient_zero_3d_2g_inf_med_pydrvr_ramp_dt_cbc.py",
-    "comment": "3D unstructured mesh, 2 group, downscatter, zero-init transient, Python time step loop, ramp dt (CBC)",
-    "num_procs": 4,
-    "weight_class": "intermediate",
-    "checks": [
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi0 = ",
-        "goldvalue": 3.674989,
-        "abs_tol": 5e-06
-      },
-      {
-        "type": "KeyValuePair",
-        "key": "Max phi1 = ",
-        "goldvalue": 1.035541,
-        "abs_tol": 1e-06
       }
     ]
   },
@@ -1742,6 +2255,37 @@
   {
     "file": "transient_reconstructed_keigen_restart.py",
     "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "RECON_MOMENT_ERROR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RECON_EIGEN_ANGULAR_ERROR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RECON_TRANSIENT_ERROR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-09
+      }
+    ]
+  },
+  {
+    "file": "transient_reconstructed_keigen_restart.py",
+    "comment": "Angular flux reconstructed on the host from a steady state drives GPU transient sweeps (AAH) that follow the exact recurrence",
+    "outfileprefix": "transient_reconstructed_keigen_restart_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": ["use_gpus=True"],
     "checks": [
       {
         "type": "FloatCompare",
@@ -1900,6 +2444,131 @@
     ]
   },
   {
+    "file": "transient_leakage_theta.py",
+    "comment": "ComputeLeakage after a Crank-Nicolson step uses the boundary inflow of its sweeps at t^(n+theta) and rejects a mixed angular flux",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "LEAK_TD_CN_XMIN_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "LEAK_TD_CN_OPEN_BALANCE_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "LEAK_TD_CN_REFLECTING_OVER_INFLOW=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "LEAK_TD_BE_OPEN_BALANCE_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "LEAK_TD_BE_REFLECTING_OVER_INFLOW=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "LEAK_TD_MIXED_REJECTED=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "transient_end_of_step_failure.py",
+    "comment": "A step that fails in its final sweeps stops the solver until Initialize replaces the state; a failure in the solve does not",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "BUILDS_PER_STEP",
+        "wordnum": 1,
+        "gold": 4,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "BUILDS_PER_STEP",
+        "wordnum": 2,
+        "gold": 4,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "SOLVE_FAILURE_PHI_DIFF",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "RECOVERED_PHI_DIFF",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "FloatCompare",
+        "key": "END_OF_STEP_FAILURE_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_surface_export_theta.py",
+    "comment": "After a step with theta < 1, surface export rejects boundaries that were not vacuum in the step, on every rank, whatever the boundaries are changed to afterward, and accepts vacuum ones; theta = 1 accepts all",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "SURFACE_EXPORT_THETA_PASS",
+        "wordnum": 1,
+        "gold": 1,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_init_steady_reflecting_lagged_psi.py",
+    "outfileprefix": "transient_init_steady_reflecting_lagged_psi_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Entering transient mode keeps the lagged reflecting-boundary flux (infinite-medium equilibrium) (CBC)",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "STEADY_DEVIATION",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "FloatCompare",
+        "key": "TRANSIENT_DEVIATION",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
     "file": "steady_after_transient_boundary_time.py",
     "comment": "A setter keeps time-windowed boundaries evaluated at the problem time (no-source steady solve is exactly zero)",
     "num_procs": 2,
@@ -2005,6 +2674,23 @@
     ]
   },
   {
+    "file": "transient_dsa_time_absorption.py",
+    "comment": "WGDSA/TGDSA transient on GPUs (AAH): Richardson with DSA, which ends each step with one more sweep, matches unaccelerated GMRES, which ends it with its deferred final sweep",
+    "outfileprefix": "transient_dsa_time_absorption_gpu",
+    "num_procs": 1,
+    "requires_gpu": true,
+    "args": ["use_gpus=True"],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "DSA_TRANSIENT_MAX_REL_DIFF",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-07
+      }
+    ]
+  },
+  {
     "file": "transient_delayed_production_infinite_medium.py",
     "comment": "Two precursor families in an infinite medium, with use_precursors True (prompt + delayed) and False (prompt only): steady fixed-source flux with 1 or 2 groupsets, k_inf and k_p, null transients from the 1/k-critical eigenstates (theta = 1, 1/2), and the exact first prompt-only step from a supercritical state",
     "num_procs": 2,
@@ -2046,6 +2732,418 @@
         "wordnum": 1,
         "gold": 0.0,
         "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_pi_precursor_restart.py",
+    "comment": "The initial condition from a critical power iteration checkpoint keeps the flux constant over two transient steps with delayed emission.",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "PI_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_family_restart.py",
+    "comment": "A change in precursor count at the final callback leaves a readable checkpoint. Compare two resumed steps with a fresh BDF2 solver on the remapped state.",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "FAMILY_RESTART_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_callback_restart.py",
+    "comment": "A change to dt in a callback survives a clipped last step and a restart, reproducing the backward Euler flux in a uniform reflecting slab.",
+    "num_procs": 1,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "ADAPTIVE_STEP_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "ADAPTIVE_FLUX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_short_interval.py",
+    "comment": "Execute every step of a few-femtosecond pulse and recover the closed-form backward Euler flux in a uniform reflecting slab.",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "SHORT_INTERVAL_FLUX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_infinite_medium.py",
+    "comment": "BDF2 in an infinite medium with two groups and two precursor families: variable Advance steps and a shortened Execute step match the textbook variable-step BDF2 recurrence, sources are evaluated at t^{n+1}, the balance closes against the previous inventory, the pure-absorber error converges at second order, a failed step keeps the state and is retried as a backward-Euler step, and theta with bdf2, SetTheta and a step ratio of 1 + sqrt(2) are rejected",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_RECURRENCE_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_EXECUTE_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_FAILED_STEP_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_FAILED_STEP_RAISED=",
+        "goldvalue": 1.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_BALANCE_MAX_REL_RESIDUAL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_BALANCE_MAX_INITIAL_MISMATCH=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-12
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_ORDER_MIN=",
+        "goldvalue": 2.0,
+        "abs_tol": 0.1
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_INF_REJECTED=",
+        "goldvalue": 1.0,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_slab_convergence.py",
+    "outfileprefix": "transient_bdf2_slab_convergence_aah",
+    "comment": "BDF2 converges at second order in time in a heterogeneous slab with leakage, and its balance closes (AAH)",
+    "num_procs": 2,
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_SLAB_ORDER=",
+        "goldvalue": 2.0,
+        "abs_tol": 0.05
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_SLAB_BALANCE_MAX_REL_RESIDUAL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_slab_convergence.py",
+    "outfileprefix": "transient_bdf2_slab_convergence_cbc",
+    "comment": "BDF2 converges at second order in time in a heterogeneous slab with leakage, and its balance closes (CBC)",
+    "num_procs": 2,
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_SLAB_ORDER=",
+        "goldvalue": 2.0,
+        "abs_tol": 0.05
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_SLAB_BALANCE_MAX_REL_RESIDUAL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_padded_restart.py",
+    "comment": "A BDF2 transient resumed from restart data on a layout with pad entries reproduces the uninterrupted transient, and both match the infinite-medium recurrence",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_PADDED_RESTART_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_PADDED_BALANCE_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_restart.py",
+    "comment": "A BDF2 transient with precursors resumed from restart data after a shortened step reproduces the uninterrupted transient, also when the steps after a much shorter last step double back to dt, and a theta solver rejects the BDF2 restart data",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_RESTART_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_RESTART_SHORT_STEP_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_RESTART_SCHEME_MISMATCH_REJECTED=",
+        "goldvalue": 1.0,
+        "abs_tol": 1e-12
+      }
+    ]
+  },
+  {
+    "file": "transient_bdf2_restart.py",
+    "outfileprefix": "transient_bdf2_restart_timed_dump",
+    "comment": "A BDF2 transient resumed from a timed restart dump taken while the steps double after a short step keeps doubling to dt; the writer waits 30 s for the dump",
+    "num_procs": 1,
+    "weight_class": "intermediate",
+    "args": [
+      "timed_dump=True"
+    ],
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_RESTART_TIMED_DUMP_DT=",
+        "goldvalue": 0.1,
+        "abs_tol": 1e-14
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BDF2_RESTART_TIMED_DUMP_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "restart_harmonics.py",
+    "comment": "Keep both BDF2 time levels in physical harmonic order when the angular operator changes.",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RestartHarmonicsOK=",
+        "goldvalue": 1.0,
+        "abs_tol": 0.0
+      }
+    ]
+  },
+  {
+    "file": "cbc_spatial_restart.py",
+    "outfileprefix": "cbc_spatial_restart_1",
+    "comment": "Check a CBC transient restart with two groupsets on a mesh with a cell cycle.",
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_LOAD_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 0
+      },
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_RESUME_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_EXACT_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "cbc_spatial_restart.py",
+    "outfileprefix": "cbc_spatial_restart_2",
+    "comment": "Check a CBC transient restart with two groupsets on a mesh with a cell cycle.",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_LOAD_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 0
+      },
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_RESUME_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_EXACT_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "cbc_spatial_restart.py",
+    "outfileprefix": "cbc_spatial_restart_4",
+    "comment": "Check a CBC transient restart with two groupsets on a mesh with a cell cycle.",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_LOAD_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 0
+      },
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_RESUME_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "FloatCompare",
+        "key": "CBC_SPATIAL_RESTART_EXACT_ERROR",
+        "wordnum": 3,
+        "gold": 0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_multigroup_absorption.py",
+    "outfileprefix": "transient_multigroup_absorption_aah_hex",
+    "comment": "Backward-Euler steps of a 17-group infinite-medium absorber compared with the closed-form recurrence, AAH, fixed-node kernels",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"AAH\"",
+      "mesh=\"hex\""
+    ],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "MULTIGROUP_TRANSIENT_ERROR",
+        "wordnum": 3,
+        "gold": 0.0,
+        "abs_tol": 2e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_multigroup_absorption.py",
+    "outfileprefix": "transient_multigroup_absorption_aah_poly",
+    "comment": "Backward-Euler steps of a 17-group infinite-medium absorber compared with the closed-form recurrence, AAH, generic and fixed-node kernels",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"AAH\"",
+      "mesh=\"poly\""
+    ],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "MULTIGROUP_TRANSIENT_ERROR",
+        "wordnum": 3,
+        "gold": 0.0,
+        "abs_tol": 2e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_multigroup_absorption.py",
+    "outfileprefix": "transient_multigroup_absorption_cbc_hex",
+    "comment": "Backward-Euler steps of a 17-group infinite-medium absorber compared with the closed-form recurrence, CBC, fixed-node kernels",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"CBC\"",
+      "mesh=\"hex\""
+    ],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "MULTIGROUP_TRANSIENT_ERROR",
+        "wordnum": 3,
+        "gold": 0.0,
+        "abs_tol": 2e-10
+      }
+    ]
+  },
+  {
+    "file": "transient_multigroup_absorption.py",
+    "outfileprefix": "transient_multigroup_absorption_cbc_poly",
+    "comment": "Backward-Euler steps of a 17-group infinite-medium absorber compared with the closed-form recurrence, CBC, generic and fixed-node kernels",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"CBC\"",
+      "mesh=\"poly\""
+    ],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "MULTIGROUP_TRANSIENT_ERROR",
+        "wordnum": 3,
+        "gold": 0.0,
+        "abs_tol": 2e-10
       }
     ]
   }

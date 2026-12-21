@@ -4,6 +4,7 @@
 #pragma once
 
 #include "framework/data_types/sparse_matrix/sparse_matrix.h"
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -33,7 +34,13 @@ class MultiGroupXS
 {
 public:
   static constexpr double STOPPING_POWER_TOLERANCE = 1.0e-12;
-  /// Transport cross-section magnitude below which the diffusion coefficient is bounded.
+  /**
+   * Transport cross-section magnitude below which a group is void in the diffusion acceleration
+   * methods. Such groups get D = MAX_DIFFUSION_COEFFICIENT here. It is also the default of the
+   * problem option dsa_void_sigma_tr, below which a DiscreteOrdinatesProblem replaces the
+   * coefficient with a length of its geometry
+   * (DiscreteOrdinatesProblem::GetDSADiffusionCoefficient).
+   */
   static constexpr double TRANSPORT_XS_TOLERANCE = 1.0e-12;
   /// Upper bound on diffusion coefficients in void and near-void groups.
   static constexpr double MAX_DIFFUSION_COEFFICIENT = 1.0 / (3.0 * TRANSPORT_XS_TOLERANCE);
@@ -73,6 +80,12 @@ public:
   void ReplaceContents(MultiGroupXS&& other);
 
   double GetScaleFactor() const { return scaling_factor_; }
+
+  /**
+   * Number of times Scale or ReplaceContents changed the cross sections of this object. A copy
+   * made from the data, such as a device copy, is out of date when this number changed.
+   */
+  std::uint64_t GetRevision() const { return revision_; }
 
   /**
    * Exports the cross-section information to OpenSn format.
@@ -118,7 +131,7 @@ public:
   const std::vector<double>& GetStoppingPower() const { return stopping_power_; }
   const std::vector<ParticleType>& GetParticleTypes() const { return particle_types_; }
 
-  /// Returns contiguous half-open ranges of groups with nonzero stopping power.
+  /// Returns half-open ranges of consecutive nonzero stopping powers within each species.
   std::vector<std::pair<unsigned int, unsigned int>> GetStoppingPowerGroupRanges() const;
 
   /// Returns the transfer matrices in the mode set by SetAdjointMode.
@@ -192,7 +205,10 @@ public:
     return adjoint ? adjoint_sigma_tr_ : sigma_tr_;
   }
 
-  /// Returns the diffusion coefficient 1/(3 sigma_tr) for the forward or the adjoint mode.
+  /**
+   * Returns the diffusion coefficient 1/(3 sigma_tr) for the forward or the adjoint mode, limited
+   * to MAX_DIFFUSION_COEFFICIENT.
+   */
   const std::vector<double>& GetDiffusionCoefficient(bool adjoint) const
   {
     return adjoint ? adjoint_diffusion_coeff_ : diffusion_coeff_;
@@ -216,6 +232,14 @@ public:
    * Throws std::out_of_range if group bounds are unavailable or g is out of range.
    */
   std::pair<double, double> GetEnergyGroupBounds(unsigned int g) const;
+
+  /**
+   * Returns true when two (upper, lower) group energy bounds agree to a relative tolerance of
+   * 1e-5. Import formats store energies with different precision, so bitwise equality could
+   * reject identical group structures.
+   */
+  static bool EnergyGroupBoundsMatch(const std::pair<double, double>& a,
+                                     const std::pair<double, double>& b);
 
   /**
    * Resolves one energy group structure from a collection of material cross sections.
@@ -249,6 +273,8 @@ private:
   bool adjoint_;
   /// An arbitrary scaling factor
   double scaling_factor_ = 1.0;
+  /// Number of in-place changes of the cross sections (see GetRevision)
+  std::uint64_t revision_ = 0;
   /// Evaluation temperature
   double temperature_ = 294.0;
   /// Energy bin boundaries in MeV
@@ -352,6 +378,25 @@ public:
                                     int material_id = 0,
                                     bool csda_format = false,
                                     const std::vector<std::string>& particle_order = {});
+  /**
+   * Loads multi-group cross sections from an FMAC-M file written by Radiant.jl.
+   *
+   * Charged-particle libraries must be produced with Radiant's OpenSn CSDA mode
+   * (``Cross_Sections.set_opensn_csda(true)``). That mode writes group-averaged restricted stopping
+   * powers in an additional record, omits momentum transfer, and excludes the continuous
+   * slowing-down contributions from energy and charge deposition because OpenSn computes them.
+   * Libraries with momentum transfer, or with stopping powers but no group-averaged stopping
+   * powers, are rejected. Values are macroscopic at the material density used by Radiant. Both the
+   * standard 12-character real fields and the 25-character full-precision fields of the OpenSn CSDA
+   * mode are read.
+   *
+   * \param filename Path to the FMAC-M file.
+   * \param material_id Zero-based index of the material to read from the file.
+   * \throws std::runtime_error if the file cannot be read or its content is malformed or
+   *         unsupported.
+   * \throws std::invalid_argument if material_id is out of range.
+   */
+  static MultiGroupXS LoadFromRadiant(const std::string& filename, int material_id = 0);
   /// This method populates transport cross sections from an OpenMC cross-section file.
   static MultiGroupXS LoadFromOpenMC(const std::string& file_name,
                                      const std::string& dataset_name,

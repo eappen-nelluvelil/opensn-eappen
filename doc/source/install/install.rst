@@ -220,11 +220,17 @@ console application ``opensn`` and a Python module ``pyopensn``.
 
 Classes and functions in the Python interface are detailed in :ref:`pyapi`.
 
-.. attention::
+An input imports OpenSn's classes and functions from the submodules of
+``pyopensn``, and the same input runs in the console and with the module:
 
-   The console and the module are **not compatible** with each other. Attempting
-   to import the module within the console will result in an import error. Users
-   should select one approach and maintain consistent coding style throughout.
+.. code-block:: python
+
+   from pyopensn.mesh import OrthogonalMeshGenerator
+   from pyopensn.solver import DiscreteOrdinatesProblem
+
+The console does not load the Python module. It is built with the same
+bindings and provides ``pyopensn`` itself, so it runs inputs without the
+module installed, and a ``pyopensn`` installed in its Python is not used.
 
 Console application
 ^^^^^^^^^^^^^^^^^^^
@@ -272,12 +278,15 @@ To compile the console application:
       LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan.so) \
         ASAN_OPTIONS=detect_leaks=0 python3 input.py
 
-.. danger::
+.. note::
 
-   In the console application, all classes and functions are implicitly imported
-   into the ``__main__`` module at startup. Therefore, omit submodule prefixes
-   when referring to class or function names. Additionally, avoid redefining any
-   **OpenSn** class or function names to prevent naming conflicts.
+   Earlier consoles did not provide ``pyopensn``. They defined every class and
+   function in the input's globals, and ``opensn_console``, which inputs
+   checked to import from ``pyopensn`` only with the module. The console still
+   defines these names, so such inputs run, and it warns when an input uses a
+   name without importing it or checks for ``opensn_console``. These names are
+   deprecated, and a future release will remove them. Import from ``pyopensn``
+   instead.
 
 The console initializes and finalizes MPI on ``MPI_COMM_WORLD``. An input uses
 ``mpi4py`` for its own MPI work, as it does with the module, and ``mpi4py``
@@ -289,6 +298,12 @@ neither initializes nor finalizes MPI in the console:
 
    rank = MPI.COMM_WORLD.rank
    size = MPI.COMM_WORLD.size
+
+Finalization is the same. The console finalizes OpenSn, PETSc, and MPI after
+the input ends, and the module when Python exits, also in a Jupyter kernel that
+shuts down. Both do so after the input's objects, which use PETSc and MPI, are
+destroyed. An input finalizes nothing itself. An input that calls
+``MPI.Finalize()`` stops with an error.
 
 GPU builds
 ^^^^^^^^^^
@@ -317,6 +332,16 @@ these commands from the top of the OpenSn source tree, which contains
 
    python -m pip install setuptools wheel "cmake>=3.29" pybind11 numpy
    python -m pip install --no-build-isolation .
+
+``cmake --install`` of a build configured with
+``-DOPENSN_WITH_PYTHON_MODULE=ON`` also installs the module, under the install
+prefix in ``<libdir>/pythonX.Y/site-packages``, where ``<libdir>`` is the
+library directory of the installation, usually ``lib`` or ``lib64``, and ``X.Y``
+is the Python version.
+``-DOPENSN_PYTHON_INSTALL_DIR`` sets another directory, relative to the prefix
+or absolute. Add the directory to ``PYTHONPATH``. An application that builds its
+own Python module uses this installation, not pip's (see
+:doc:`../devguide/applications`).
 
 By default, pip builds in a separate environment with packages that it
 downloads, including ``mpi4py`` from a binary package. The build would then

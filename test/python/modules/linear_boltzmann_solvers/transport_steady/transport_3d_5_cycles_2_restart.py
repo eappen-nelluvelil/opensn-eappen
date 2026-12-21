@@ -4,7 +4,11 @@
 """
 3D PWLD unstructure mesh Transport test with vacuum boundary conditions
 Test: Max-value1=6.55387e+00 Max-value2=1.02940e+00
+The option sweep_type selects "AAH" (default) or "CBC".
 """
+
+# The restarted solution has maxima of 6.55387 and 1.02940. The host AAH regression allows 0.0001
+# absolute error for iteration and rounding differences.
 
 import os
 import sys
@@ -14,15 +18,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import FromFileMeshGenerator, KBAGraphPartitioner, MeshGenerator
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import FromFileMeshGenerator, KBAGraphPartitioner, MeshGenerator
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
 
 if __name__ == "__main__":
 
@@ -81,7 +84,8 @@ if __name__ == "__main__":
             # "write_delayed_psi_to_restart": True,
             # "write_restart_path": "transport_3d_5_cycles_2_restart/transport_3d_5_cycles_2",
             "read_restart_path": "transport_3d_5_cycles_2_restart/transport_3d_5_cycles_2",
-        }
+        },
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
     ss_solver = SteadyStateSourceSolver(problem=phys)
     ss_solver.Initialize()

@@ -7,6 +7,8 @@
 #include "framework/data_types/vector.h"
 #include <pybind11/pybind11.h>
 #include <cstddef>
+#include <optional>
+#include <string>
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
@@ -48,8 +50,13 @@ convert_vector(const Vector<T>& vec)
 
 // Cast kwargs to ParameterBlock
 
-/// Translate a Python object into a ParameterBlock.
-ParameterBlock pyobj_to_param_block(const std::string& key, const py::object& obj);
+/**
+ * Translate a Python object into a ParameterBlock named key. Error messages locate the object by
+ * path, which defaults to key.
+ */
+ParameterBlock pyobj_to_param_block(const std::string& key,
+                                    const py::object& obj,
+                                    const std::optional<std::string>& path = std::nullopt);
 
 /// Translate a Python dictionary into a ParameterBlock.
 ParameterBlock kwargs_to_param_block(const py::kwargs& params);
@@ -190,6 +197,13 @@ construct_from_kwargs(py::kwargs& kwargs,
 }
 
 // Module wrappers
+
+/**
+ * Bind the pyopensn package: its metadata and every submodule. The Python module and the console,
+ * which provides pyopensn as a built-in module, both call this, so inputs import the same names in
+ * both.
+ */
+void py_pyopensn(py::module& pyopensn);
 
 /// Wrap the context components of OpenSn.
 void py_context(py::module& pyopensn);

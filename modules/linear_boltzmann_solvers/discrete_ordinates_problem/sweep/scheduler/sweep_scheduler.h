@@ -16,7 +16,7 @@ class SweepChunk;
 
 enum class SchedulingAlgorithm
 {
-  FIRST_IN_FIRST_OUT = 1, ///< FIFO
+  FIRST_IN_FIRST_OUT = 1, ///< One ordinal per algorithm, starting from one.
   DEPTH_OF_GRAPH = 2,     ///< DOG
   ALL_AT_ONCE = 3,        ///< AAO
   ASYNC_FIFO = 4,         ///< ASYNC_FIFO
@@ -63,9 +63,18 @@ public:
                  SweepChunk& sweep_chunk,
                  bool deterministic_sweeps);
 
+  /// Check the local flux blocks and reserve local workspace once per solve.
+  void PrepareForSolve();
+
+  /// Run a sweep. A rank-local preparation failure after solve setup aborts parallel runs.
   void Sweep();
 
-  void PrepareForSweep(bool use_boundary_source, bool zero_incoming_delayed_psi);
+  /// Prepares the next sweep. `zero_destination_phi` false leaves the host destination flux as is,
+  /// for a sweep whose destination is zeroed and kept on the device. The device schedulers zero the
+  /// destination on the device and copy all of it back, so they never zero the host destination.
+  void PrepareForSweep(bool use_boundary_source,
+                       bool zero_incoming_delayed_psi,
+                       bool zero_destination_phi);
 
 private:
   /// Applies a first-in-first-out sweep scheduling.
@@ -89,6 +98,8 @@ private:
 private:
   SchedulingAlgorithm scheduler_type_;
   AngleAggregation& angle_agg_;
+  /// FIFO angle sets that have been admitted but have yet to finish.
+  std::vector<AngleSet*> fifo_active_angle_sets_;
   SweepChunk& sweep_chunk_;
   /// Whether each sweep ends by rebuilding its destinations from the stored angular flux.
   const bool deterministic_sweeps_;

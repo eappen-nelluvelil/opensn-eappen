@@ -20,12 +20,14 @@
 #include "framework/math/spatial_discretization/finite_element/unit_cell_matrices.h"
 #include "framework/math/geometry.h"
 #include "framework/utils/hdf_utils.h"
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <petscksp.h>
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <string>
 #include <span>
 
 namespace opensn
@@ -37,8 +39,18 @@ class FieldFunctionGridBased;
 class TotalXSCarrier;
 class OutflowCarrier;
 class MeshCarrier;
+class MaterialSourceCarrier;
 template <typename T>
 class DeviceVectorMirror;
+
+/// Result of comparing the angular layout of one groupset in a restart file with the problem.
+enum class RestartLayoutStatus : unsigned int
+{
+  NO_DATA = 0,    ///< The file holds no angular data for the groupset.
+  UNVERIFIED = 1, ///< The file holds angular data but no layout, as in older files.
+  MATCHES = 2,
+  DIFFERS = 3
+};
 
 /// Throws std::invalid_argument listing `errors`, if there are any, prefixed by `name`.
 void ThrowConfigurationErrors(const std::string& name, const std::vector<std::string>& errors);
@@ -50,7 +62,7 @@ void ThrowConfigurationErrors(const std::string& name, const std::vector<std::st
  * constructor only parses input) and passes it to Build(), so public methods operate on a fully
  * built and validated problem:
  *
- *   return Build(std::shared_ptr<T>(new T(MakeInputParameters<T>("lbs::T", params))));
+ *   return Build(std::shared_ptr<T>(new T(MakeInputParameters<T>("T", params))));
  */
 class LBSProblem : public Problem, public std::enable_shared_from_this<LBSProblem>
 {
@@ -124,16 +136,25 @@ public:
   /**
    * Supported solution-vector operations. Those on phi and the source moments act on the whole
    * owned vectors and throw std::logic_error while a block is redirected (see
-   * GroupsetBlockedVector). The SetFrom operations throw std::invalid_argument unless the input has
-   * one entry per local flux-moment unknown.
+   * GroupsetBlockedVector). The SetFrom operations throw std::invalid_argument unless the input is
+   * a whole vector in the flux-moment layout, with FluxMomentLayout::GetStorageSize() entries.
+   * They copy the block entries and preserve the existing padding.
    */
   void ZeroPhi();
+  /**
+   * Number of times the scalar flux was reset to zero by ZeroPhi(), for example by SetAdjoint() or
+   * by a transient solver that starts from a zero state. A solver that holds an initial guess in
+   * the problem compares it to tell whether the guess is still there.
+   */
+  std::uint64_t GetNumSolutionResets() const { return num_solution_resets_; }
   void CopyPhiNewToOld();
   void SetPhiOldFrom(std::span<const double> phi_old);
   void SetPhiNewFrom(std::span<const double> phi_new);
   void SetPrecursorsOldFrom(const std::vector<double>& precursors_old);
   void ScalePhiOld(double factor);
   void ScalePhiNew(double factor);
+  /// These write the host source moments, so the next sweep uploads them, even if a source block
+  /// was built on the device (see TakeSourceBlockOnDevice).
   void ZeroQMoments();
   void ScaleQMoments(double factor);
   void SetQMomentsFrom(std::span<const double> q_moments);
@@ -235,6 +256,34 @@ public:
   MeshCarrier* GetMeshCarrier() { return mesh_carrier_.get(); }
   const MeshCarrier* GetMeshCarrier() const { return mesh_carrier_.get(); }
 
+  /**
+   * Sets the groupset's block of the device copy of the source moments to its initial values plus
+   * the sources of `terms` computed from `phi` on the GPU, when the GPU supports them, and marks
+   * that block current on the device so the next sweep does not upload the host block. The initial
+   * values are `initial_block` (host) or `initial_block_device` (device), or zero without either.
+   * `own_block_device`, if given, is a device copy of the groupset's block of `phi`. Returns false,
+   * changing nothing, when GPUs are not used or the GPU does not support `terms`.
+   */
+  bool BuildSourceMomentsOnDevice(const LBSGroupset& groupset,
+                                  const GroupsetBlockedSpan<const double>& phi,
+                                  SourceFlags terms,
+                                  const double* own_block_device = nullptr,
+                                  std::span<const double> initial_block = {},
+                                  const double* initial_block_device = nullptr) const;
+
+  /// Whether BuildSourceMomentsOnDevice computes `terms` on the GPU.
+  bool SupportsDeviceSourceMoments(SourceFlags terms) const;
+
+  /// Whether the device copy of source-moment block `block` is newer than the host block, and
+  /// clears that state.
+  bool TakeSourceBlockOnDevice(std::size_t block) const;
+
+  /// Whether the device copy of source-moment block `block` is newer than the host block.
+  bool IsSourceBlockOnDevice(std::size_t block) const { return source_block_on_device_ == block; }
+
+  /// The first entry of source-moment block `block` in device memory, or null without GPUs.
+  const double* GetSourceBlockDevicePtr(std::size_t block) const;
+
   DeviceVectorMirror<double>* GetSourceMomentsPinner() { return source_pinner_.get(); }
   const DeviceVectorMirror<double>* GetSourceMomentsPinner() const { return source_pinner_.get(); }
 
@@ -272,7 +321,9 @@ public:
   /**
    * Returns the index map of the local flux-moment vectors (phi, q, external-source moments, and
    * temporaries of the same size). Index these vectors only through this map or
-   * CellLBSView::MapDOF, which uses it. Valid after the problem is built.
+   * CellLBSView::MapDOF, which uses it. A whole vector has FluxMomentLayout::GetStorageSize()
+   * entries, which include zero pad entries between the groupset blocks. Valid after the problem
+   * is built.
    */
   const FluxMomentLayout& GetFluxMomentLayout() const { return flux_moment_layout_; }
 
@@ -319,9 +370,12 @@ public:
    * With `use_source_moments=true`, throws std::invalid_argument unless source moments matching the
    * flux-moment layout have been provided (e.g. with ReadSourceMoments). Called before a solve that
    * reads them, not at construction, because they are provided after the problem is created.
+   * `local_error` is the error, on this rank, of the rank-local work that set up the source moments
+   * (see CaptureLocalError). If any rank has one, every rank throws std::runtime_error with the
+   * error of the lowest such rank, so that no rank waits in a collective for a rank that failed.
    * Collective.
    */
-  void RequireSourceMoments() const;
+  void RequireSourceMoments(const std::optional<std::string>& local_error = std::nullopt) const;
 
   /// Read/write access to last updated flux vector.
   GroupsetBlockedVector& GetPhiOldLocal();
@@ -377,6 +431,10 @@ public:
    */
   double ComputeFieldFunctionPowerScaleFactor(double power_normalization_target) const;
 
+  /**
+   * Reads restart data. `extra_reader` receives this rank's restart file, or rank 0's file when
+   * this rank has no file of its own.
+   */
   bool ReadRestartData(const RestartDataHook& extra_reader = {},
                        const std::filesystem::path& read_path = {},
                        bool allow_transient_initialization_from_steady = false);
@@ -393,7 +451,8 @@ public:
   /// Later solver initializations continue from the problem's current state.
   void MarkInitialConditionLoaded() { initial_condition_loaded_ = true; }
 
-  bool TriggerRestartDump() const { return options_.restart.IsWriteDue(); }
+  /// Check for a timed checkpoint using rank zero's timer. Collective when enabled.
+  bool TriggerRestartDump() const;
 
   void UpdateRestartWriteTime() { options_.restart.MarkWriteComplete(); }
 
@@ -419,6 +478,15 @@ public:
 
   /// Whether the stored adjoint fluxes use the physical rather than internal sweep orientation.
   virtual bool IsAdjointSolutionReoriented() const { return false; }
+
+  /**
+   * Whether the problem has a lagged across-groupset source: a source applied with the
+   * across-groupset sources but computed from the flux of the previous across-groupset pass. The
+   * across-groupset iteration then iterates even with one groupset, and it cannot converge before
+   * its second pass, so that the source computed in the first pass is applied. With
+   * max_ags_iterations = 1 it stops after one pass without converging.
+   */
+  virtual bool HasLaggedAGSSource() const { return false; }
 
   /**
    * Maps local flux moments to those of the angular flux at the opposite directions by multiplying
@@ -455,6 +523,12 @@ public:
 protected:
   /// Input parameters based construction.
   explicit LBSProblem(const InputParameters& params);
+
+  /**
+   * Whether the problem supplies its own fixed source with `use_source_moments=True`, so that no
+   * external source moments need to be loaded.
+   */
+  virtual bool SuppliesSourceMoments() const { return false; }
 
   /// Assigns `params` to T's input parameters for constructing a T.
   template <typename T>
@@ -539,10 +613,48 @@ protected:
                                   double power_normalization_target);
   virtual std::optional<std::vector<double>>
   ComputeDerivedFieldFunctionData(const std::string& xs_name) const;
+  /// Checks the angular layout of one groupset in one writer file, without MPI or logging.
+  virtual RestartLayoutStatus CheckRestartLayout(hid_t file_id, const LBSGroupset& gs) const;
   virtual bool ReadProblemRestartData(hid_t file_id,
                                       bool allow_transient_initialization_from_steady,
-                                      bool repartitioned);
+                                      bool repartitioned,
+                                      std::optional<bool> layout);
   virtual bool WriteProblemRestartData(hid_t file_id) const;
+
+  /// A rank-local solution vector that restart data hold cell by cell, like the flux moments.
+  struct RestartCellwiseVector
+  {
+    /// Name of the restart dataset.
+    std::string name;
+    /// The rank-local values.
+    std::span<double> values;
+    /**
+     * Values of each node, or of each cell when `per_node` is false. The values of node i of a
+     * cell start at MapDOFLocal(cell, i) * stride, and those of a cell at local_id * stride.
+     */
+    size_t stride = 1;
+    bool per_node = true;
+  };
+
+  /**
+   * Solution vectors that restart data hold besides the flux moments and the precursors, such as
+   * state that only a sweep computes. WriteRestartData() writes each one, and ReadRestartData()
+   * requires each one, from any partition. The spans stay valid until the vectors are resized.
+   */
+  virtual std::vector<RestartCellwiseVector> GetRestartCellwiseVectors() { return {}; }
+
+  /**
+   * Called by ReadRestartData() on every rank once the whole restart, the solver's restart data
+   * included, has been read on every rank. A problem commits here what depends on the success of
+   * the whole read. It makes no MPI calls.
+   */
+  virtual void RestartDataRead() {}
+  /**
+   * Throws if the solution state is not one a restart may hold. WriteRestartData() calls it before
+   * it creates the file, so a refused write leaves an existing file unchanged. Collective: an
+   * override may agree across ranks, so every rank calls WriteRestartData().
+   */
+  virtual void CheckRestartWritable() const {}
 
   LBSOptions options_;
   double time_ = 0.0;
@@ -598,6 +710,9 @@ protected:
   std::shared_ptr<TotalXSCarrier> total_xs_carrier_ = nullptr;
   std::shared_ptr<OutflowCarrier> outflow_carrier_ = nullptr;
   std::shared_ptr<MeshCarrier> mesh_carrier_ = nullptr;
+  std::shared_ptr<MaterialSourceCarrier> material_source_carrier_ = nullptr;
+  /// Source-moment block whose device copy BuildSourceMomentsOnDevice wrote, if any.
+  mutable std::optional<std::size_t> source_block_on_device_;
 
   /// Memory pinners for source moments and destination phi.
   std::shared_ptr<DeviceVectorMirror<double>> source_pinner_ = nullptr;
@@ -609,6 +724,15 @@ protected:
 private:
   bool built_ = false;
   bool initial_condition_loaded_ = false;
+  std::uint64_t num_solution_resets_ = 0;
+  /**
+   * Identity of the restarts that this problem writes: a run ID, which rank 0 chooses at the
+   * first write, and a generation that counts the writes. Every rank holds the same values, and
+   * every file of one restart records them, so a read detects files from different restarts, also
+   * of different runs.
+   */
+  std::uint64_t restart_run_id_ = 0;
+  std::uint64_t restart_generation_ = 0;
 
   void InitializeRuntimeCore();
   void InitializeSources();

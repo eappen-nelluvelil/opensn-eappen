@@ -5,6 +5,9 @@
 3D 2G EXODUS wedge k-eigenvalue test using rank-local aggregated CMFD acceleration.
 """
 
+# The wedge mesh gives a reference k of 0.9293377 before aggregation. The host AAH regression
+# allows 5e-06 absolute error for iteration and rounding differences.
+
 import os
 import sys
 
@@ -12,13 +15,12 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import FromFileMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
-    from pyopensn.solver import CMFDAcceleration
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import FromFileMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, PowerIterationKEigenSolver
+from pyopensn.solver import CMFDAcceleration
 
 if __name__ == "__main__":
 

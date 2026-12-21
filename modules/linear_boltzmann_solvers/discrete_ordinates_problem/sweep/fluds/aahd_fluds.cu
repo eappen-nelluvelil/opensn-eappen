@@ -76,12 +76,11 @@ AAHD_NonLocalBank::AAHD_NonLocalBank(const std::vector<std::size_t>& loc_sizes,
 AAHD_DelayedLocalBank::AAHD_DelayedLocalBank(std::size_t size, std::size_t stride_size)
 {
   std::size_t num_unknowns = size * stride_size;
+  // The sweep reads the old values and writes the new values in the same kernels, through
+  // restrict-qualified pointers, so the two must never share storage.
   device_storage = crb::DeviceMemory<double>(num_unknowns);
-  if (LBSProblem::HasIntegratedMemory())
-  {
-    device_old_storage = crb::DeviceMemory<double>(num_unknowns);
-  }
-  else
+  device_old_storage = crb::DeviceMemory<double>(num_unknowns);
+  if (not LBSProblem::HasIntegratedMemory())
   {
     host_storage = crb::HostVector<double>(num_unknowns);
     host_old_storage = crb::HostVector<double>(num_unknowns);
@@ -125,13 +124,13 @@ AAHD_DelayedLocalBank::SetNewToOld()
 void
 AAHD_DelayedLocalBank::UploadOldToDevice(crb::Stream& stream)
 {
-  crb::copy(device_storage, host_old_storage, host_old_storage.size(), 0, 0, stream);
+  crb::copy(device_old_storage, host_old_storage, host_old_storage.size(), 0, 0, stream);
 }
 
 double*
 AAHD_DelayedLocalBank::GetOldDeviceStorage()
 {
-  return LBSProblem::HasIntegratedMemory() ? device_old_storage.get() : device_storage.get();
+  return device_old_storage.get();
 }
 
 void
@@ -255,16 +254,6 @@ AAHD_FLUDS::AllocateDelayedPrelocIOutgoingPsi()
                              num_groups_and_angles_);
   nonlocal_delayed_incoming_psi_bank_.UpdateViews(delayed_prelocI_outgoing_psi_view_,
                                                   delayed_prelocI_outgoing_psi_old_view_);
-}
-
-void
-AAHD_FLUDS::AllocateSaveAngularFlux(DiscreteOrdinatesProblem& problem, const LBSGroupset& groupset)
-{
-  if (not problem.GetPsiNewLocal()[groupset.id].empty() && save_angular_flux_.IsNotInitialized())
-  {
-    auto* mesh_carrier_ptr = problem.GetMeshCarrier();
-    save_angular_flux_ = AAHD_Bank(mesh_carrier_ptr->num_nodes_total * num_groups_and_angles_);
-  }
 }
 
 void
@@ -430,57 +419,6 @@ AAHD_FLUDS::CopyPsiFromDevice()
     nonlocal_outgoing_psi_bank_.DownloadToHost(stream_);
   if (not LBSProblem::HasIntegratedMemory())
     delayed_local_psi_bank_.DownloadToHost(stream_);
-}
-
-void
-AAHD_FLUDS::CopySaveAngularFluxFromDevice()
-{
-  if (HasSaveAngularFlux())
-    save_angular_flux_.DownloadToHost(stream_);
-}
-
-void
-AAHD_FLUDS::CopySaveAngularFluxToDestinationPsi(DiscreteOrdinatesProblem& problem,
-                                                const LBSGroupset& groupset,
-                                                AngleSet& angle_set)
-{
-  if (not HasSaveAngularFlux())
-    return;
-
-  // loop for each cell in the mesh
-  auto* mesh_carrier = problem.GetMeshCarrier();
-  auto grid = problem.GetGrid();
-  auto& destination_psi = problem.GetPsiNewLocal()[groupset.id];
-  const auto& discretization = problem.GetSpatialDiscretization();
-  std::size_t groupset_angle_group_stride =
-    groupset.psi_uk_man_.GetNumberOfUnknowns() * groupset.GetNumGroups();
-  for (const auto& cell : grid->GetLocalCells())
-  {
-    // get pointer to the cell's angular fluxes
-    double* dst_psi =
-      &destination_psi[discretization.MapDOFLocal(*cell, 0, groupset.psi_uk_man_, 0, 0)];
-    double* src_psi = save_angular_flux_.host_storage.data() +
-                      mesh_carrier->saved_psi_offset[cell->local_id] * num_groups_and_angles_;
-    // get number of cell nodes
-    std::uint32_t cell_num_nodes = discretization.GetCellMapping(*cell).GetNumNodes();
-    // loop for each cell node
-    for (std::uint32_t i = 0; i < cell_num_nodes; ++i)
-    {
-      // loop for each angle
-      for (std::uint32_t as_ss_idx = 0; as_ss_idx < angle_set.GetNumAngles(); ++as_ss_idx)
-      {
-        auto direction_num = angle_set.GetAngleIndices()[as_ss_idx];
-        // compute dst and src corresponding to the direction
-        double* dst = dst_psi + static_cast<std::size_t>(direction_num) * num_groups_;
-        double* src = src_psi + static_cast<std::size_t>(as_ss_idx) * num_groups_;
-        // copy the flux for each group
-        std::memcpy(dst, src, num_groups_ * sizeof(double));
-      }
-      // move src and dts to next node
-      dst_psi += groupset_angle_group_stride;
-      src_psi += num_groups_and_angles_;
-    }
-  }
 }
 
 } // namespace opensn

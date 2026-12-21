@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -31,19 +32,51 @@ struct UncollidedFluxData
   double outflow_rate = 0.0;
   /// True when the file holds the uncollided flux of adjoint (detector) point sources.
   bool adjoint = false;
-  std::vector<double> local_flux_moments;
 };
+
+/**
+ * Receives the uncollided flux of every group, indexed by group, at node `node` of the local cell
+ * `cell_local_id`, for flux moment `moment`. The reader calls it synchronously, moment by moment.
+ * `groups` views the reader's buffer for the current moment and is valid only during the call, so
+ * the visitor must copy the values it keeps.
+ */
+using UncollidedFluxVisitor = std::function<void(unsigned int moment,
+                                                 std::uint64_t cell_local_id,
+                                                 unsigned int node,
+                                                 std::span<const double> groups)>;
 
 class DiscreteOrdinatesProblemIO
 {
 public:
+  /**
+   * Reads and checks the uncollided flux file of `do_problem`. With `visit`, also reads the flux
+   * moments one moment at a time and passes the values at each local node to `visit`, so that the
+   * moments are never held whole. Without it, only the sizes of the moment datasets are checked.
+   * Each rank reads the file on its own, so the call is not collective.
+   */
   static UncollidedFluxData ReadUncollidedFlux(const DiscreteOrdinatesProblem& do_problem,
-                                               const std::string& file_name);
+                                               const std::string& file_name,
+                                               const UncollidedFluxVisitor& visit = {});
 
+  /**
+   * Reads the discrete-ordinates part of a restart. Sets `angular_flux_replaced` to whether the
+   * stored angular flux of every groupset was set from the file on every rank. Otherwise the
+   * stored angular flux of every groupset is set to zero, so that it does not keep the state of an
+   * earlier solve, and a transient reconstructs it from the loaded flux moments. A repartitioned
+   * read also sets the lagged angular flux to zero.
+   * The problem supplies the layout agreed on across all writer files. Without it, check the local
+   * file.
+   *
+   * The angular flux and the lagged angular flux are set only after every rank has read and
+   * checked all of them. A failure on any rank throws std::invalid_argument on every rank, and a
+   * failure before they are set leaves them unchanged. Returns true. Collective.
+   */
   static bool ReadRestartData(DiscreteOrdinatesProblem& do_problem,
                               hid_t file_id,
                               bool allow_transient_initialization_from_steady,
-                              bool repartitioned);
+                              bool repartitioned,
+                              bool& angular_flux_replaced,
+                              std::optional<bool> layout = std::nullopt);
 
   static bool WriteRestartData(const DiscreteOrdinatesProblem& do_problem, hid_t file_id);
 
@@ -164,7 +197,8 @@ public:
    * and the boundary-condition value the solve used for one that enters it (0 for vacuum, the
    * incoming flux for isotropic and arbitrary boundaries, the reflected final-iterate angular flux
    * for reflecting boundaries), as recorded by DiscreteOrdinatesProblem::RecordBoundaryInflow. It
-   * is empty for interior tags.
+   * is empty for interior tags. After a time step with theta < 1 that record is not at the time of
+   * the stored angular flux, so the writer accepts only vacuum boundary tags then.
    */
   struct SurfaceData
   {

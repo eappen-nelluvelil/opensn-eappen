@@ -4,15 +4,15 @@
 
 """CSDA restrictions that must hold after construction as well as during it.
 
-Checks that a CSDA problem rejects an uncollided flux file, time-dependent mode,
-CBC sweeps, and two-grid DSA at construction, accepts within-group DSA, rejects a later switch to
-adjoint or time-dependent mode, is rejected by the k-eigenvalue solvers, and rejects replacement
-cross sections
-whose charged-particle block would be split across groupsets or whose group
-count does not match the problem. Supplied material energy structures must agree,
-and at least one is required. All rejections must be ValueErrors. Each rejected
-call must leave the problem unchanged, so the original problem must still
-solve to a converged particle and energy balance afterward.
+Checks that a CSDA problem rejects an uncollided flux file, time-dependent mode, CBC
+sweeps, and two-grid DSA at construction, accepts within-group DSA, rejects a later switch
+to adjoint or time-dependent mode, is rejected by the k-eigenvalue solvers, and rejects
+replacement cross sections whose charged-particle block would be split across groupsets or
+whose group count does not match the problem. An electron block directly above a positron
+block is rejected because the two would form one slowing-down range. Supplied material
+energy structures must agree, and at least one is required. All rejections must be
+ValueErrors. Each rejected call must leave the problem unchanged, so the original problem
+must still solve to a converged particle and energy balance afterward.
 """
 
 import os
@@ -21,17 +21,16 @@ import tempfile
 
 from mpi4py import MPI
 
-if "opensn_console" not in globals():
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        NonLinearKEigenSolver,
-        PowerIterationKEigenSolver,
-        SteadyStateSourceSolver,
-    )
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    NonLinearKEigenSolver,
+    PowerIterationKEigenSolver,
+    SteadyStateSourceSolver,
+)
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 comm = MPI.COMM_WORLD
 
@@ -186,6 +185,18 @@ explicit_species_xs = make_xs(
 DiscreteOrdinatesProblem(**{
     **four_group_args,
     "xs_map": [{"block_ids": [0], "xs": explicit_species_xs}],
+})
+
+# An electron block directly above a positron block, as in a CEPXS photon-source library in
+# photon, electron, positron order, gives one charged range per species. It is accepted.
+adjacent_species_xs = make_xs(
+    [0.8, 0.8, 0.6, 0.6],
+    bounds=multi_species_bounds,
+    particle_order=["electron", "positron"],
+)
+DiscreteOrdinatesProblem(**{
+    **four_group_args,
+    "xs_map": [{"block_ids": [0], "xs": adjacent_species_xs}],
 })
 
 problem = DiscreteOrdinatesProblem(**problem_args())

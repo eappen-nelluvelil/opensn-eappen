@@ -57,12 +57,10 @@ DiscreteOrdinatesProblem::CreateAngularFluxFieldFunctionList(
   const std::vector<unsigned int>& groups, const std::vector<size_t>& angles)
 {
   OpenSnLogicalErrorIf(discretization_ == nullptr || grid_ == nullptr || groupsets_.empty(),
-                       "CreateAngularFluxFieldFunctionList: problem not fully constructed.");
+                       "Angular flux field functions: problem not fully constructed.");
 
-  OpenSnLogicalErrorIf(groups.empty(),
-                       "CreateAngularFluxFieldFunctionList: groups cannot be empty.");
-  OpenSnLogicalErrorIf(angles.empty(),
-                       "CreateAngularFluxFieldFunctionList: angles cannot be empty.");
+  OpenSnLogicalErrorIf(groups.empty(), "Angular flux field functions: groups cannot be empty.");
+  OpenSnLogicalErrorIf(angles.empty(), "Angular flux field functions: angles cannot be empty.");
 
   std::vector<std::shared_ptr<FieldFunctionGridBased>> result;
   result.reserve(groups.size() * angles.size());
@@ -70,7 +68,8 @@ DiscreteOrdinatesProblem::CreateAngularFluxFieldFunctionList(
   for (const auto g : groups)
   {
     OpenSnLogicalErrorIf(g >= num_groups_,
-                         "CreateAngularFluxFieldFunctionList: group index out of range.");
+                         "Angular flux field functions: group " + std::to_string(g) +
+                           " is out of range for " + std::to_string(num_groups_) + " groups.");
 
     const LBSGroupset* gs_ptr = nullptr;
     size_t gs_id = 0;
@@ -82,7 +81,8 @@ DiscreteOrdinatesProblem::CreateAngularFluxFieldFunctionList(
         break;
       }
     OpenSnLogicalErrorIf(gs_ptr == nullptr,
-                         "CreateAngularFluxFieldFunctionList: group not found in any groupset.");
+                         "Angular flux field functions: group " + std::to_string(g) +
+                           " is not in any groupset.");
 
     const auto& groupset = *gs_ptr;
     const auto num_angles = groupset.quadrature->GetNumAngles();
@@ -90,9 +90,9 @@ DiscreteOrdinatesProblem::CreateAngularFluxFieldFunctionList(
     for (const auto a : angles)
     {
       OpenSnLogicalErrorIf(a >= num_angles,
-                           "CreateAngularFluxFieldFunctionList: angle index out of range for "
-                           "groupset " +
-                             std::to_string(gs_id) + ".");
+                           "Angular flux field functions: angle " + std::to_string(a) +
+                             " is out of range for the " + std::to_string(num_angles) +
+                             " angles of groupset " + std::to_string(gs_id) + ".");
 
       auto ff_ptr = CreateEmptyFieldFunction(MakeAngularFieldFunctionName(gs_id, g, a));
       UpdateAngularFluxFieldFunction(*ff_ptr, gs_id, g, a);
@@ -138,15 +138,15 @@ DiscreteOrdinatesProblem::ComputeAngularFieldFunctionData(const size_t groupset_
 {
   std::vector<double> data_vector_local(local_node_count_, 0.0);
 
-  if (groupset_id >= psi_new_local_.size() || psi_new_local_[groupset_id].empty())
+  if (not psi_new_local_ or groupset_id >= psi_new_local_->GetNumGroupsets() or
+      not psi_new_local_->IsAllocated(groupset_id))
     return data_vector_local;
 
   const auto& sdm = *discretization_;
   const auto& groupset = groupsets_.at(groupset_id);
   const auto group_start = static_cast<size_t>(groupset.first_group);
-  const auto group_in_groupset = group - group_start;
-  const auto& uk_man = groupset.psi_uk_man_;
-  const auto& psi = psi_new_local_.at(groupset_id);
+  const auto group_in_groupset = static_cast<unsigned int>(group - group_start);
+  const auto& psi = *psi_new_local_;
 
   for (const auto& cell : grid_->GetLocalCells())
   {
@@ -155,9 +155,12 @@ DiscreteOrdinatesProblem::ComputeAngularFieldFunctionData(const size_t groupset_
 
     for (size_t i = 0; i < num_nodes; ++i)
     {
-      const auto imapA = sdm.MapDOFLocal(*cell, i, uk_man, angle, group_in_groupset);
       const auto imapB = sdm.MapDOFLocal(*cell, i);
-      data_vector_local[imapB] = psi[imapA];
+      data_vector_local[imapB] = psi.Get(cell->local_id,
+                                         static_cast<std::uint32_t>(angle),
+                                         groupset_id,
+                                         group_in_groupset,
+                                         static_cast<std::uint32_t>(i));
     }
   }
 

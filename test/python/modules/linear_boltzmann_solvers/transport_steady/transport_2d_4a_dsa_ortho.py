@@ -15,15 +15,14 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature2DXY
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature2DXY
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.fieldfunc import FieldFunctionInterpolationVolume
 
 if __name__ == "__main__":
 
@@ -74,7 +73,7 @@ if __name__ == "__main__":
     pquad = GLCProductQuadrature2DXY(n_polar=4, n_azimuthal=8, scattering_order=1)
 
     # Optional DSA boundary closure and MIP penalty length, applied to WGDSA and TGDSA
-    # (defaults "marshak" and "face_side")
+    # (defaults "closure_r" and "face_side")
     dsa_options = {}
     for name in ("boundary_closure", "h_perp_convention"):
         if name in globals():
@@ -114,13 +113,10 @@ if __name__ == "__main__":
             {"block_ids": [1], "xs": xs_air},
         ],
         volumetric_sources=[mg_src0, mg_src1],
-        options={
-            "max_ags_iterations": 1,
-        },
     )
 
     # Initialize and Execute Solver
-    ss_solver = SteadyStateSourceSolver(problem=phys)
+    ss_solver = SteadyStateSourceSolver(problem=phys, max_ags_iterations=1)
     ss_solver.Initialize()
     ss_solver.Execute()
 

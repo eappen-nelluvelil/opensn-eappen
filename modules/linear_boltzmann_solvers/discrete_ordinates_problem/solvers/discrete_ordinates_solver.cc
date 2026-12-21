@@ -6,6 +6,9 @@
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/ags_linear_solver.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/wgs_context.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/iterative_methods/iteration_logging.h"
+#include "modules/linear_boltzmann_solvers/lbs_problem/compute/lbs_compute.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/sweep_wgs_context.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep_chunks/sweep_chunk.h"
 #include "framework/logging/log.h"
 #include "framework/materials/multi_group_xs/multi_group_xs.h"
 #include "framework/mesh/mesh/mesh.h"
@@ -22,21 +25,101 @@ DiscreteOrdinatesSolver::GetInputParameters()
 
   params.AddRequiredParameter<std::shared_ptr<Problem>>("problem",
                                                         "An existing discrete ordinates problem");
+  params.AddOptionalParameter("max_ags_iterations",
+                              100,
+                              "Maximum number of across-groupset iterations per transport solve. "
+                              "Used only when the problem has more than one groupset or a lagged "
+                              "across-groupset source.");
+  params.AddOptionalParameter(
+    "ags_tolerance",
+    1.0e-6,
+    "Across-groupset convergence tolerance. It bounds the residual of the coupled system with the "
+    "residual check, the relative change with the pointwise check, and the change in the units "
+    "of the flux with the l2 check.");
+  params.AddOptionalParameter(
+    "ags_convergence_check",
+    "residual",
+    "Convergence check of the across-groupset iteration: `\"residual\"`, the largest residual "
+    "of the iterate that a groupset solve starts from, in the measure of its own convergence "
+    "test, `\"pointwise\"`, the largest change of any flux moment relative to the local flux, "
+    "or `\"l2\"`, the absolute L2 norm of the change of all flux moments.");
+  params.AddOptionalParameter(
+    "ags_groupset_order",
+    "ascending",
+    "Order in which the across-groupset iteration solves the groupsets: `\"ascending\"`, groupset "
+    "0 first, from high to low energy, `\"descending\"`, the last groupset first, from low to high "
+    "energy, or `\"auto\"`, ascending in forward mode and descending in adjoint mode.");
+  params.ConstrainParameterRange("max_ags_iterations", AllowableRangeLowLimit::New(1));
+  params.ConstrainParameterRange("ags_tolerance", AllowableRangeLowLimit::New(1.0e-18));
+  params.ConstrainParameterRange("ags_convergence_check",
+                                 AllowableRangeList::New({"residual", "pointwise", "l2"}));
+  params.ConstrainParameterRange("ags_groupset_order",
+                                 AllowableRangeList::New({"ascending", "descending", "auto"}));
 
   return params;
 }
 
 DiscreteOrdinatesSolver::DiscreteOrdinatesSolver(const InputParameters& params)
   : Solver(params),
-    do_problem_(params.GetSharedPtrParam<Problem, DiscreteOrdinatesProblem>("problem"))
+    do_problem_(params.GetSharedPtrParam<Problem, DiscreteOrdinatesProblem>("problem")),
+    max_ags_iterations_(params.GetParamValue<unsigned int>("max_ags_iterations")),
+    ags_tolerance_(params.GetParamValue<double>("ags_tolerance"))
 {
+  const auto check = params.GetParamValue<std::string>("ags_convergence_check");
+  ags_convergence_check_ = check == "pointwise" ? AGSConvergenceCheck::POINTWISE
+                           : check == "l2"      ? AGSConvergenceCheck::L2
+                                                : AGSConvergenceCheck::RESIDUAL;
+  const auto order = params.GetParamValue<std::string>("ags_groupset_order");
+  ags_groupset_order_ = order == "descending" ? AGSGroupsetOrder::DESCENDING
+                        : order == "auto"     ? AGSGroupsetOrder::AUTO
+                                              : AGSGroupsetOrder::ASCENDING;
+}
+
+ScopedRestore
+DiscreteOrdinatesSolver::PrepareSweepBuffers() const
+{
+  const auto Context = [this](int id) -> SweepWGSContext&
+  { return dynamic_cast<SweepWGSContext&>(do_problem_->GetWGSContext(id)); };
+  ScopedRestore release(
+    [this, Context]
+    {
+      for (const auto& groupset : do_problem_->GetGroupsets())
+        Context(groupset.id).sweep_chunk->FreeSweepBuffers();
+    });
+  for (const auto& groupset : do_problem_->GetGroupsets())
+    Context(groupset.id).sweep_scheduler.PrepareForSolve();
+  return release;
+}
+
+ScopedRestore
+DiscreteOrdinatesSolver::ApplyAGSSettings() const
+{
+  auto ags_solver = do_problem_->GetAGSSolver();
+  OpenSnLogicalErrorIf(not ags_solver, GetName() + ": AGS solver not available.");
+  const unsigned int max_iterations = ags_solver->GetMaxIterations();
+  const double tolerance = ags_solver->GetTolerance();
+  const AGSConvergenceCheck check = ags_solver->GetConvergenceCheck();
+  const AGSGroupsetOrder order = ags_solver->GetGroupsetOrder();
+  // A lagged across-groupset source iterates even with one groupset.
+  if (ags_solver->ReportsConvergence())
+    ags_solver->SetMaxIterations(max_ags_iterations_);
+  ags_solver->SetTolerance(ags_tolerance_);
+  ags_solver->SetConvergenceCheck(ags_convergence_check_);
+  ags_solver->SetGroupsetOrder(ags_groupset_order_);
+  return ScopedRestore(
+    [ags_solver, max_iterations, tolerance, check, order]
+    {
+      ags_solver->SetMaxIterations(max_iterations);
+      ags_solver->SetTolerance(tolerance);
+      ags_solver->SetConvergenceCheck(check);
+      ags_solver->SetGroupsetOrder(order);
+    });
 }
 
 void
 DiscreteOrdinatesSolver::ValidateState() const
 {
-  OpenSnLogicalErrorIf(not do_problem_->IsBuilt(),
-                       GetName() + ": the problem was not created through its Create().");
+  OpenSnLogicalErrorIf(not do_problem_->IsBuilt(), GetName() + ": The problem has not been built.");
   do_problem_->ValidateConfiguration();
 
   std::vector<std::string> errors;
@@ -113,10 +196,10 @@ DiscreteOrdinatesSolver::CheckTransportSolveConverged(const std::string& what) c
 {
   IterationSummary summary;
   std::string label;
-  if (do_problem_->GetNumGroupsets() > 1)
+  auto ags_solver = do_problem_->GetAGSSolver();
+  OpenSnLogicalErrorIf(not ags_solver, GetName() + ": AGS solver not available.");
+  if (ags_solver->ReportsConvergence())
   {
-    auto ags_solver = do_problem_->GetAGSSolver();
-    OpenSnLogicalErrorIf(not ags_solver, GetName() + ": AGS solver not available.");
     summary = ags_solver->GetLastSolveSummary();
     label = "AGS";
   }
@@ -136,6 +219,13 @@ DiscreteOrdinatesSolver::CheckTransportSolveConverged(const std::string& what) c
     log.Log0Warning() << GetName() << ": " << what
                       << " applied no convergence test (a single sweep), so it is not reported "
                          "as converged";
+  else if (label == "AGS" and ags_convergence_check_ == AGSConvergenceCheck::RESIDUAL)
+    // Each pass in which a groupset starts within l_abs_tol only sweeps it once, so a residual
+    // below l_abs_tol falls at the rate of source iteration.
+    log.Log0Warning() << GetName() << ": " << what << " did not converge ("
+                      << FormatIterationSummary(label, summary)
+                      << "). Increase max_ags_iterations or loosen ags_tolerance, and keep "
+                         "ags_tolerance at or above l_abs_tol of the groupsets.";
   else if (label == "AGS")
     // The change between across-groupset iterates includes the error of the within-group solves,
     // so it stalls above ags_tolerance when they are not tight enough.
@@ -143,11 +233,29 @@ DiscreteOrdinatesSolver::CheckTransportSolveConverged(const std::string& what) c
                       << FormatIterationSummary(label, summary)
                       << "). Increase max_ags_iterations or loosen ags_tolerance, or tighten "
                          "l_abs_tol of the groupsets: the across-groupset change cannot fall "
-                         "below the error of the within-group solves.";
+                         "below the error of the within-group solves. The residual check does "
+                         "not stall this way.";
   else
     log.Log0Warning() << GetName() << ": " << what << " did not converge ("
                       << FormatIterationSummary(label, summary)
                       << "). Increase the iteration limit or loosen the tolerance.";
+  return false;
+}
+
+bool
+DiscreteOrdinatesSolver::CheckFundamentalMode(const GroupsetBlockedSpan<const double>& phi) const
+{
+  const double fraction = ComputeMinoritySignFissionFraction(*do_problem_, phi);
+  if (fraction <= kFundamentalModeTolerance)
+    return true;
+  log.Log0Warning() << GetName() << ": " << fraction
+                    << " of the fission production has the opposite sign of the rest. The "
+                       "fundamental mode has one sign everywhere, so the solution is either a "
+                       "higher mode or a fundamental mode whose discretization does not preserve "
+                       "positivity, as discontinuous elements in optically thick cells do. The "
+                       "solve is reported as not converged. Refine optically thick cells, or "
+                       "compare with an unaccelerated power iteration from a flat start, which "
+                       "cannot converge to a higher mode.";
   return false;
 }
 

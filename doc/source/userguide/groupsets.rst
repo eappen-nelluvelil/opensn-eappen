@@ -120,6 +120,11 @@ Important rules:
 ``angular_quadrature`` is also required. It defines the angular quadrature used
 for the groupset.
 
+Groupsets sharing a quadrature object must use the same angle aggregation type
+and ``allow_cycles`` value. For CBC, use the same ordered groupset ranges,
+quadrature sharing pattern, angular directions in index order, and sweep
+options on all ranks.
+
 Example:
 
 .. code-block:: python
@@ -135,6 +140,13 @@ The quadrature determines:
 * the discrete directions,
 * the direction weights,
 * the moment operators used with those directions.
+
+All groupsets must use the same scattering order, and their quadratures must
+list the same spherical harmonics :math:`(\ell,m)` in the same order. Their
+directions and weights may differ. A Galerkin rule can select fewer harmonics
+than another rule with the same scattering order, or order them differently.
+Compare ``GetMomentToHarmonicsIndexMap()`` of the quadratures if OpenSn
+rejects a combination.
 
 See :doc:`angular_quadratures` for the quadrature families and selection rules.
 
@@ -291,6 +303,10 @@ Allowing cycles
 
 ``allow_cycles`` controls whether the sweep construction is allowed to break
 cyclic dependencies where the chosen sweep path supports that behavior.
+The default is ``True``. Host CBC rejects cell cycles during setup when
+``allow_cycles=False``. With an acyclic global cell graph, it needs no spatial
+cuts even if rank dependencies are cyclic. GPU CBC requires an acyclic cell
+graph with either setting.
 
 Most users will not need to set this field explicitly, but it belongs to the
 groupset because it is part of the transport-sweep behavior for that energy
@@ -424,13 +440,21 @@ process, ``"direct"`` requires a PETSc build with a parallel LU package.
 ``"petsc_options"`` lets ``wgdsa_petsc_options`` define the KSP/PC setup. The
 default threshold is ``20000`` global unknowns.
 
-``wgdsa_petsc_options`` is given to the groupset's WGDSA solver with every
-policy. The solver reads only the options that carry its prefix, the
-problem ``name`` followed by ``_WGDSA``. For a problem with the default name,
-``"-DiscreteOrdinatesProblem_WGDSAksp_type gmres"`` selects GMRES. The prefix
-is ``_TGDSA`` for TGDSA. In a groupset with charged-particle groups it is
-``_WGDSA_g`` followed by the global group index, since each group has its own
-solver. Each solver puts its options in the PETSc options database only while
+OpenSn passes ``wgdsa_petsc_options`` to the groupset's WGDSA solver with
+every policy. Each solver reads only options that carry its prefix. The
+prefix starts with the problem ``name`` followed by ``_WGDSA`` for a
+single WGDSA solver or ``_TGDSA`` for TGDSA. For a problem with the default
+name, ``"-DiscreteOrdinatesProblem_WGDSAksp_type gmres"`` selects GMRES for
+the single WGDSA solver.
+
+With ``wgdsa_energy_coupling``, or with ``csda_enabled`` and charged-particle
+groups in the groupset, WGDSA uses one solver per group. Its prefix is the
+problem name followed by ``_WGDSA_g`` and the global group index. For
+example, in a groupset spanning groups 2 through 4,
+``"-DiscreteOrdinatesProblem_WGDSA_g2ksp_type gmres"`` selects GMRES for
+the first group of the groupset.
+
+Each solver puts its options in the PETSc options database only while
 it sets up or solves, so the options of one groupset do not reach the solvers
 of the other groupsets, which have the same prefix, or of a later problem with
 the same name. PETSc objects that the solver creates, such as the block solvers
@@ -442,7 +466,7 @@ and the groupset options take precedence over them.
 correction on every boundary where the incoming angular flux is prescribed
 (``"vacuum"``, ``"isotropic"`` and ``"arbitrary"``): the incoming flux is the
 same at every iteration, so its error is zero and all three are vacuum
-boundaries for the correction. ``"marshak"`` (the default) imposes the natural
+boundaries for the correction. ``"marshak"`` imposes the natural
 Marshak condition :math:`\tfrac14\delta + \tfrac12 D\,\partial_n\delta = 0`,
 which adds :math:`\tfrac12\int_f \delta\, v` on the face and needs no penalty.
 ``"dirichlet"`` (OpenSn's original treatment) imposes a zero correction weakly
@@ -451,8 +475,8 @@ SI+DSA spectral radius to about 0.5 on bounded domains, which the Marshak
 condition removes. On boundary cells many mean free paths thick the roles
 reverse: the transport error vanishes across most of such a cell, which a zero
 correction matches, while the Marshak condition leaves a boundary mode with a
-spectral radius near 0.47. ``"closure_r"`` combines the two strengths, blending
-two transport-consistent forms face by face,
+spectral radius near 0.47. ``"closure_r"`` (the default) combines the two
+strengths, blending two transport-consistent forms face by face,
 
 .. math::
 
@@ -472,11 +496,23 @@ angles and :math:`1/(2\sqrt{3}) \approx 0.289` for an :math:`S_2` slab
 quadrature. On cells many mean free paths thick :math:`\theta_f \to 0` gives
 the half-range transport form, whose
 leakage coefficient matches the transport sweep. The blend is
-:math:`\theta_f = \max(\min(1, (s_0/\sigma_t h_f)^2), \theta_{coer})` with
-:math:`s_0 = 1.5`, :math:`h_f` the face-dependent orthogonal length and
-:math:`\theta_{coer}` the smallest value that keeps the operator positive
-definite (computed from the cell matrices). With ``"closure_r"`` the floor of
-the interior penalty is :math:`\beta_f` of each face instead of 1/4.
+:math:`\theta_f = \max(\min(1, (s_0/\tau_f)^2), \theta_{coer})` with
+:math:`s_0 = 1.5` and :math:`\tau_f = h_f/(3D)` for the diffusion coefficient
+:math:`D` used by the correction. Take :math:`\tau_f = \infty` if :math:`D \le 0`.
+The length :math:`h_f` is the uncapped face-dependent orthogonal length,
+independent of the penalty length convention. The floor :math:`\theta_{coer}`
+uses the cell matrices and a safety factor to keep the operator positive definite.
+
+WGDSA uses the group diffusion coefficient, including the P1 transport
+correction. In void groups it uses the material coefficient described in
+:ref:`theory_dsa_void_diffusion`. TGDSA uses the diffusion coefficient
+collapsed with its two-grid spectrum. Both include time absorption when
+applicable. With ``"closure_r"`` the floor of the interior penalty is
+:math:`\beta_f` of each face instead of 1/4.
+``"marshak"`` is the simpler condition: it converges at the same rate as
+``"closure_r"`` when every boundary cell is thin, and can save one or two
+iterations on boundary cells 2 to 3 mean free paths thick, where the blend lies
+between its two forms.
 Reflecting boundaries are treated as zero-current (Neumann) boundaries. Of a
 pair of opposing reflecting boundaries, the sweep lags the incoming angular
 flux of one. In 1D spherical geometry it lags that of the reflecting outer
@@ -661,8 +697,9 @@ DSA with lagged angular fluxes and time dependence
 
 Some incoming angular fluxes are lagged by one iteration and carried as
 additional unknowns of the groupset iteration: those on opposing reflecting
-boundaries, and those where the ``AAH`` sweep breaks a cyclic dependency, either
-within a partition or between partitions. Cycles between partitions occur on
+boundaries, and those where the sweep breaks a cyclic dependency. ``AAH`` breaks
+cycles within a partition and between partitions, and ``CBC`` breaks cycles
+between cells. Cycles between partitions occur on
 several ranks even for orthogonal meshes. The DSA scalar-flux correction is
 applied to all of these lagged angular fluxes as well (as an isotropic
 correction evaluated at the face node that reads the lagged value). Without it,
@@ -763,7 +800,8 @@ iteration to converge the coupling between them.
 
 This is where AGS becomes important.
 
-Problem-level AGS controls live in the LBS options block:
+The AGS controls are parameters of the solver that runs the transport solve
+(see :doc:`iterative_methods`):
 
 * ``max_ags_iterations``
 * ``ags_tolerance``
@@ -782,7 +820,7 @@ Practical rule:
   groupset solves. Set ``l_abs_tol`` for the accuracy you need (see
   :ref:`iterative_ags_one_pass`).
 * in adjoint mode, scattering couples a groupset to the groupsets below it in
-  energy. Set ``ags_groupset_order`` to ``"auto"`` so that the groupsets are
+  energy. Give the solver ``ags_groupset_order="auto"`` so that the groupsets are
   solved from low to high energy and one pass suffices when upscatter stays
   within one groupset.
 * when the AGS iteration has to iterate, the log says why before the first
@@ -888,7 +926,7 @@ For most users:
   structure,
 * with TGDSA, keep every group that receives upscatter in the same groupset,
 * with several groupsets, keep the groups that take part in upscatter in one
-  groupset and set ``ags_groupset_order`` to ``"auto"``, so that forward and
+  groupset and give the solver ``ags_groupset_order="auto"``, so that forward and
   adjoint solves need one AGS pass (see
   :ref:`iterative_ags_single_pass_design`),
 * if multiple groupsets and cross-groupset upscatter are present, enable and

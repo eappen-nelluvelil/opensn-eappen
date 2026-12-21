@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: MIT
 
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/source_functions/source_function.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/discrete_ordinates_problem.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/lbs_problem.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/compute/lbs_compute.h"
 #include "framework/mesh/mesh/mesh.h"
 #include "framework/runtime.h"
+#include "framework/utils/error.h"
 #include "framework/logging/log.h"
 
 namespace opensn
 {
 
-SourceFunction::SourceFunction(const LBSProblem& lbs_problem) : lbs_problem_(lbs_problem)
+SourceFunction::SourceFunction(const DiscreteOrdinatesProblem& do_problem)
+  : do_problem_(do_problem), lbs_problem_(do_problem)
 {
 }
 
@@ -23,6 +26,46 @@ SourceFunction::operator()(const LBSGroupset& groupset,
 {
   if (source_flags.Empty())
     return;
+
+  // The GPU builds the scattering and fission terms on top of the destination block. Fixed sources
+  // are added to the host block first, and the GPU starts from it.
+  if (source_flags & BUILD_SOURCE_MOMENTS_ON_DEVICE)
+  {
+    auto device_terms = source_flags;
+    for (const auto type : {BUILD_SOURCE_MOMENTS_ON_DEVICE,
+                            ZERO_SOURCE_DESTINATION,
+                            ZERO_INCOMING_DELAYED_PSI,
+                            APPLY_FIXED_SOURCES})
+      device_terms.Unset(type);
+    if (lbs_problem_.SupportsDeviceSourceMoments(device_terms))
+    {
+      const bool fixed = source_flags & APPLY_FIXED_SOURCES;
+      if (fixed)
+      {
+        if (lbs_problem_.GetOptions().use_src_moments)
+          (*this)(groupset, q, phi, APPLY_FIXED_SOURCES);
+        else
+          AddAdditionalSources(groupset, q, phi, APPLY_FIXED_SOURCES);
+      }
+      const bool zero = (source_flags & ZERO_SOURCE_DESTINATION) and not fixed;
+      const auto q_block =
+        q.Block(lbs_problem_.GetFluxMomentLayout().GetGroupBlock(groupset.first_group));
+      const bool built = lbs_problem_.BuildSourceMomentsOnDevice(
+        groupset,
+        phi,
+        device_terms,
+        nullptr,
+        zero ? std::span<const double>{} : std::span<const double>(q_block));
+      OpenSnLogicalErrorIf(not built, "SourceFunction: the GPU did not build the sources.");
+      return;
+    }
+  }
+
+  // Sources written on the host into the problem's source block supersede a block built on the
+  // GPU before, so the next sweep uploads the host block.
+  const auto block = lbs_problem_.GetFluxMomentLayout().GetGroupBlock(groupset.first_group);
+  if (q.Block(block).data() == lbs_problem_.GetQMomentsLocal().Block(block).data())
+    static_cast<void>(lbs_problem_.TakeSourceBlockOnDevice(block));
 
   apply_fixed_src_ = (source_flags & APPLY_FIXED_SOURCES);
   apply_wgs_scatter_src_ = (source_flags & APPLY_WGS_SCATTER_SOURCES);
@@ -127,7 +170,8 @@ SourceFunction::operator()(const LBSGroupset& groupset,
         // Declare moment src
         fixed_src_moments_ = default_zero_src_.data();
 
-        if (apply_fixed_src_ and lbs_problem_.GetOptions().use_src_moments)
+        if (apply_fixed_src_ and lbs_problem_.GetOptions().use_src_moments and
+            not ext_src_moments_local.empty())
           fixed_src_moments_ = &ext_src_moments_local[uk_map];
 
         // Loop over groupset groups
@@ -145,10 +189,11 @@ SourceFunction::operator()(const LBSGroupset& groupset,
           if (ell < S.size())
           {
             const auto& S_ell = S[ell];
-            // Add Across GroupSet Scattering (AGS)
+            // A material can have more groups than the problem. Only another simulated
+            // groupset can supply an across-groupset scattering source.
             if (apply_ags_scatter_src_)
               for (const auto& [_, gp, sigma_sm] : S_ell.Row(g))
-                if (gp < gs_i_ or gp > gs_f_)
+                if (gp <= last_grp_ and (gp < gs_i_ or gp > gs_f_))
                   rhs += sigma_sm * phi_group_blocks_[gp][transport_view.MapBlockDOF(i, m, gp)];
 
             // Add Within GroupSet Scattering (WGS)
@@ -311,6 +356,37 @@ SourceFunction::AddVolumetricSources(const LBSGroupset& groupset,
         } // for node i
       } // for subscriber
     } // for volumetric source
+  }
+}
+
+void
+SourceFunction::AddCSDAAnnihilationSources(const LBSGroupset& groupset,
+                                           const GroupsetBlockedSpan<double>& q,
+                                           const GroupsetBlockedSpan<const double>& /*unused*/,
+                                           const SourceFlags source_flags)
+{
+  const auto& annihilations = do_problem_.GetCSDAAnnihilations();
+  if (annihilations.empty() or not(source_flags & APPLY_AGS_SCATTER_SOURCES))
+    return;
+
+  const auto& grid = lbs_problem_.GetGrid();
+  const auto& discretization = lbs_problem_.GetSpatialDiscretization();
+  const auto& cell_transport_views = lbs_problem_.GetCellTransportViews();
+  const auto& emission = do_problem_.GetCSDAAnnihilationSource();
+  const auto q_block =
+    q.Block(lbs_problem_.GetFluxMomentLayout().GetGroupBlock(groupset.first_group));
+  for (size_t a = 0; a < annihilations.size(); ++a)
+  {
+    const auto g_photon = annihilations[a].photon_group;
+    if (g_photon < groupset.first_group or g_photon > groupset.last_group)
+      continue;
+    for (const auto& cell : grid->GetLocalCells())
+    {
+      const auto& transport_view = cell_transport_views[cell->local_id];
+      for (int i = 0; i < transport_view.GetNumNodes(); ++i)
+        q_block[transport_view.MapBlockDOF(i, 0, g_photon)] +=
+          emission[a][discretization.MapDOFLocal(*cell, i)];
+    }
   }
 }
 

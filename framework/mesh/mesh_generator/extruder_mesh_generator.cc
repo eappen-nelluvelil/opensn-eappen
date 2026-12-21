@@ -285,8 +285,6 @@ InputParameters
 ExtruderMeshGenerator::GetInputParameters()
 {
   InputParameters params = MeshGenerator::GetInputParameters();
-  AddUnsupportedScaleParameter(params);
-
   params.AddRequiredParameterArray("layers", "A list of layers");
 
   params.AddOptionalParameter(
@@ -300,7 +298,7 @@ ExtruderMeshGenerator::GetInputParameters()
 std::shared_ptr<ExtruderMeshGenerator>
 ExtruderMeshGenerator::Create(const ParameterBlock& params)
 {
-  return CreateObject<ExtruderMeshGenerator>("mesh::ExtruderMeshGenerator", params);
+  return CreateObject<ExtruderMeshGenerator>("ExtruderMeshGenerator", params);
 }
 
 } // namespace opensn

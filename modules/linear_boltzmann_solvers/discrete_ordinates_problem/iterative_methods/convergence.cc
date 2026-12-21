@@ -10,6 +10,7 @@
 #include "framework/runtime.h"
 #include "framework/mesh/mesh/mesh.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
 #include <span>
@@ -17,6 +18,49 @@
 
 namespace opensn
 {
+
+double
+NormalizedFluxChange(std::span<const double> phi_old,
+                     const double production_old,
+                     std::span<const double> phi_new,
+                     const double production_new)
+{
+  OpenSnInvalidArgumentIf(phi_old.size() != phi_new.size(), "Flux vector size mismatch.");
+  // Keep one reduction in the usual range. If squaring the normalized moments risks
+  // losing the relative change, recompute at a common scale on all ranks.
+  const auto change = [&](const double scale)
+  {
+    double local[2] = {};
+    for (std::size_t i = 0; i < phi_new.size(); ++i)
+    {
+      const double shape = (phi_new[i] / production_new) / scale;
+      const double difference = shape - (phi_old[i] / production_old) / scale;
+      local[0] += difference * difference;
+      local[1] += shape * shape;
+    }
+    std::array<double, 2> global{};
+    mpi_comm.all_reduce(local, 2, global.data(), mpi::op::sum<double>());
+    return global;
+  };
+  auto sums = change(1.0);
+  // Allow room for a change of machine epsilon before its square becomes subnormal.
+  constexpr auto eps = std::numeric_limits<double>::epsilon();
+  if (sums[1] < std::numeric_limits<double>::min() / (eps * eps) or not std::isfinite(sums[0]) or
+      not std::isfinite(sums[1]))
+  {
+    double local_max = 0.0;
+    for (const auto value : phi_new)
+      local_max = std::max(local_max, std::abs(value / production_new));
+    double scale = 0.0;
+    mpi_comm.all_reduce(local_max, scale, mpi::op::max<double>());
+    if (not(scale > 0.0) or not std::isfinite(scale))
+      return std::numeric_limits<double>::infinity();
+    sums = change(scale);
+  }
+  if (not std::isfinite(sums[0]) or not std::isfinite(sums[1]))
+    return std::numeric_limits<double>::infinity();
+  return std::sqrt(sums[0]) / std::sqrt(sums[1]);
+}
 
 double
 ComputePointwisePhiChange(
@@ -96,15 +140,93 @@ ComputePointwisePhiChange(
   return global_pw_change;
 }
 
+namespace
+{
+
+/// The groupset's current block of phi_new and its offset in the whole vector, checked against the
+/// size of `old_block`.
+std::pair<std::span<const double>, std::size_t>
+PhiNewBlock(const LBSProblem& lbs_problem,
+            const LBSGroupset& groupset,
+            std::span<const double> old_block)
+{
+  const auto& phi_new = lbs_problem.GetPhiNewLocal();
+  const auto block = lbs_problem.GetFluxBlock(groupset);
+  const auto new_block = phi_new.Block(block);
+  OpenSnLogicalErrorIf(old_block.size() != new_block.size(),
+                       "The flux block of groups [" + std::to_string(groupset.first_group) + "-" +
+                         std::to_string(groupset.last_group) + "] has " +
+                         std::to_string(new_block.size()) + " entries on rank " +
+                         std::to_string(opensn::mpi_comm.rank()) + ", but its copy has " +
+                         std::to_string(old_block.size()) + ".");
+  return {new_block, phi_new.GetBlockOffset(block)};
+}
+
+} // namespace
+
+double
+ComputeLocalPointwisePhiBlockChange(const LBSProblem& lbs_problem,
+                                    const LBSGroupset& groupset,
+                                    std::span<const double> old_block)
+{
+  const auto [new_block, offset] = PhiNewBlock(lbs_problem, groupset, old_block);
+  const auto& cell_transport_views = lbs_problem.GetCellTransportViews();
+  const auto num_moments = lbs_problem.GetNumMoments();
+  const auto gsi = groupset.first_group;
+
+  double pw_change = 0.0;
+  for (const auto& cell : lbs_problem.GetGrid()->GetLocalCells())
+  {
+    const auto& transport_view = cell_transport_views[cell->local_id];
+    for (auto i = 0; i < cell->vertex_ids.size(); ++i)
+      for (unsigned int g = 0; g < groupset.GetNumGroups(); ++g)
+      {
+        // Each moment's change is relative to the larger of its own magnitude and the scalar flux
+        // at the same node, as in ComputePointwisePhiChange.
+        const auto phi0_idx = transport_view.MapDOF(i, 0, gsi + g) - offset;
+        const double phi0_scale =
+          std::max(std::fabs(new_block[phi0_idx]), std::fabs(old_block[phi0_idx]));
+        for (unsigned int m = 0; m < num_moments; ++m)
+        {
+          const auto idx = transport_view.MapDOF(i, m, gsi + g) - offset;
+          const double delta_phi = std::fabs(new_block[idx] - old_block[idx]);
+          const double scale =
+            std::max({phi0_scale, std::fabs(new_block[idx]), std::fabs(old_block[idx])});
+          if (scale >= std::numeric_limits<double>::min())
+            pw_change = std::max(delta_phi / scale, pw_change);
+          else
+            pw_change = std::max(delta_phi, pw_change);
+        }
+      }
+  }
+  return pw_change;
+}
+
+double
+ComputeLocalSquaredPhiBlockChange(const LBSProblem& lbs_problem,
+                                  const LBSGroupset& groupset,
+                                  std::span<const double> old_block)
+{
+  const auto new_block = PhiNewBlock(lbs_problem, groupset, old_block).first;
+  double sum = 0.0;
+  for (std::size_t i = 0; i < new_block.size(); ++i)
+  {
+    const double delta = new_block[i] - old_block[i];
+    sum += delta * delta;
+  }
+  return sum;
+}
+
 double
 ComputePointwisePsiChange(DiscreteOrdinatesProblem& do_problem,
                           const LBSGroupset& groupset,
                           const std::vector<double>& psi_new,
                           const std::vector<double>& psi_old)
 {
-  OpenSnLogicalErrorIf(psi_new.size() != psi_old.size(),
-                       "ComputePointwisePsiChange: new and old delayed angular unknowns differ in "
-                       "size.");
+  OpenSnLogicalErrorIf(
+    psi_new.size() != psi_old.size(),
+    "Pointwise angular flux change: new and old delayed angular unknowns differ in "
+    "size.");
 
   double pw_change = 0.0;
   if (not psi_new.empty())
@@ -132,11 +254,12 @@ ComputePointwisePsiChange(DiscreteOrdinatesProblem& do_problem,
       return std::max(std::fabs(phi_new[dof]), std::fabs(phi_old[dof]));
     };
     OpenSnLogicalErrorIf(not groupset.angle_agg,
-                         "ComputePointwisePsiChange: groupset has no angle aggregation.");
+                         "Pointwise angular flux change: groupset has no angle aggregation.");
     const auto scales = groupset.angle_agg->MapNodalValuesToDelayedAngularDOFs(phi_scale);
-    OpenSnLogicalErrorIf(scales.size() != psi_new.size(),
-                         "ComputePointwisePsiChange: delayed angular unknowns differ in size from "
-                         "the groupset's delayed storage.");
+    OpenSnLogicalErrorIf(
+      scales.size() != psi_new.size(),
+      "Pointwise angular flux change: delayed angular unknowns differ in size from "
+      "the groupset's delayed storage.");
 
     for (size_t i = 0; i < psi_new.size(); ++i)
     {
@@ -177,16 +300,23 @@ ComputeL2PhiChange(LBSProblem& lbs_problem,
   return std::sqrt(global_norm);
 }
 
+ConvergenceRateEstimator::ConvergenceRateEstimator(const double prior_rate)
+  : prior_rate_(std::clamp(prior_rate, 0.0, 1.0))
+{
+}
+
 double
 ConvergenceRateEstimator::Update(const double change)
 {
   ++num_changes_;
-  expected_change_ = rate_ * previous_change_;
+  expected_change_ = rate_ > 0.0 ? rate_ * previous_change_ : 0.0;
   if (num_changes_ == 1)
-    rate_ = 0.0;
+    rate_ = prior_rate_;
   else
   {
-    const double ratio = previous_change_ > 0.0 ? change / previous_change_ : 1.0;
+    // A change after a zero or infinite change measures no contraction.
+    const double ratio =
+      previous_change_ > 0.0 and std::isfinite(previous_change_) ? change / previous_change_ : 1.0;
     rate_ = num_changes_ == 2 ? ratio : std::max(ratio, previous_ratio_);
     rate_ = std::clamp(rate_, 0.0, 1.0);
     previous_ratio_ = ratio;

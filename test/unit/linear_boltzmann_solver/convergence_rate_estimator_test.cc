@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/convergence.h"
+#include "framework/runtime.h"
 #include <gtest/gtest.h>
 #include <array>
 #include <cmath>
+#include <limits>
 
 using namespace opensn;
 
@@ -13,6 +15,20 @@ namespace
 
 constexpr double kRateTolerance = 1.0e-14;
 
+TEST(ConvergenceRateEstimator, FluxChangeIncludesEveryRankAndIsScaleIndependent)
+{
+  // Only the last rank changes. Its two moments change from (0, 5) to (3, 4).
+  const bool last = mpi_comm.rank() == mpi_comm.size() - 1;
+  for (const double scale : {1.e-200, 1.0, 1.e200})
+  {
+    const std::array<double, 2> old_phi = {0.0, 10.0 * scale};
+    const std::array<double, 2> new_phi = {last ? 3.0 * scale : 0.0, (last ? 4.0 : 5.0) * scale};
+    EXPECT_NEAR(NormalizedFluxChange(old_phi, 2., new_phi, 1.),
+                std::sqrt(10.0 / (25.0 * mpi_comm.size())),
+                kRateTolerance);
+  }
+}
+
 TEST(ConvergenceRateEstimator, FirstChangeHasZeroRate)
 {
   ConvergenceRateEstimator estimator;
@@ -20,6 +36,22 @@ TEST(ConvergenceRateEstimator, FirstChangeHasZeroRate)
   EXPECT_DOUBLE_EQ(estimator.GetRate(), 0.0);
   EXPECT_TRUE(estimator.Converged(1.0e-6));
   EXPECT_FALSE(estimator.Converged(4.0e-7));
+}
+
+TEST(ConvergenceRateEstimator, PriorRateScalesFirstChangeUntilMeasured)
+{
+  // A later solve of a system that converges at rate 0.9 tests its first change at that rate, so
+  // a first change of 5e-7 no longer passes 1e-6. The second change measures the rate.
+  ConvergenceRateEstimator estimator(0.9);
+  EXPECT_DOUBLE_EQ(estimator.Update(5.0e-7), 0.9);
+  EXPECT_FALSE(estimator.HasRate());
+  EXPECT_FALSE(estimator.Converged(1.0e-6));
+  EXPECT_TRUE(estimator.Converged(1.0e-5));
+  EXPECT_DOUBLE_EQ(estimator.Update(2.5e-7), 0.5);
+  EXPECT_TRUE(estimator.HasRate());
+  // A prior outside [0, 1] is clamped like a measured rate.
+  EXPECT_DOUBLE_EQ(ConvergenceRateEstimator(1.5).Update(1.0), 1.0);
+  EXPECT_DOUBLE_EQ(ConvergenceRateEstimator(-0.5).Update(1.0), 0.0);
 }
 
 TEST(ConvergenceRateEstimator, GeometricSequenceScalesTolerance)
@@ -90,6 +122,16 @@ TEST(ConvergenceRateEstimator, ZeroPreviousChangeGivesRateOne)
 {
   ConvergenceRateEstimator estimator;
   estimator.Update(0.0);
+  EXPECT_DOUBLE_EQ(estimator.Update(1.0e-8), 1.0);
+  EXPECT_FALSE(estimator.Converged(1.0e-6));
+}
+
+TEST(ConvergenceRateEstimator, InfinitePreviousChangeGivesRateOne)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  ConvergenceRateEstimator estimator;
+  estimator.Update(inf);
+  EXPECT_DOUBLE_EQ(estimator.Update(inf), 1.0);
   EXPECT_DOUBLE_EQ(estimator.Update(1.0e-8), 1.0);
   EXPECT_FALSE(estimator.Converged(1.0e-6));
 }

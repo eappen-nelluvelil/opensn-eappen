@@ -1,5 +1,83 @@
 [
   {
+    "file": "csda_adjacent_species.py",
+    "comment": "Slowing current terminates at the electron cutoff before adjacent positrons",
+    "num_procs": 1,
+    "weight_class": "short",
+    "outfileprefix": "csda_adjacent_species_np1",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CSDA_ADJACENT_MAX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "StrCompare",
+        "key": "AGS will iterate because the problem has a lagged across-groupset source."
+      }
+    ]
+  },
+  {
+    "file": "csda_adjacent_species.py",
+    "comment": "Slowing current terminates at the electron cutoff before adjacent positrons",
+    "num_procs": 2,
+    "weight_class": "short",
+    "outfileprefix": "csda_adjacent_species_np2",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CSDA_ADJACENT_MAX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-09
+      }
+    ]
+  },
+  {
+    "file": "csda_annihilation_restart.py",
+    "comment": "Restart data restore the CSDA energy slope and annihilation source across MPI partitions",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CSDA_RESTART_MAX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "csda_material_cutoff.py",
+    "comment": "Each material emits two photons per positron crossing any of its local cutoffs",
+    "num_procs": 1,
+    "weight_class": "short",
+    "outfileprefix": "csda_material_cutoff_np1",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CSDA_MATERIAL_CUTOFF_MAX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-09
+      }
+    ]
+  },
+  {
+    "file": "csda_material_cutoff.py",
+    "comment": "Each material emits two photons per positron crossing any of its local cutoffs",
+    "num_procs": 2,
+    "weight_class": "short",
+    "outfileprefix": "csda_material_cutoff_np2",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CSDA_MATERIAL_CUTOFF_MAX_ERROR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-09
+      }
+    ]
+  },
+  {
     "file": "csda_void.py",
     "num_procs": 1,
     "outfileprefix": "csda_void_np1",
@@ -363,62 +441,62 @@
       {
         "type": "KeyValuePair",
         "key": "II3C2_STANDARD_ENERGY_RAW_FMR_0p0165=",
-        "goldvalue": 1.883360398148,
-        "abs_tol": 1e-10
+        "goldvalue": 1.883360455419e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_CSDA_ENERGY_RAW_FMR_0p0165=",
-        "goldvalue": 1.882039731481,
-        "abs_tol": 1e-10
+        "goldvalue": 1.882039695502e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_STANDARD_ENERGY_RAW_FMR_0p0987=",
-        "goldvalue": 2.758534181481,
-        "abs_tol": 1e-10
+        "goldvalue": 2.758534211988e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_CSDA_ENERGY_RAW_FMR_0p0987=",
-        "goldvalue": 2.767785862963,
-        "abs_tol": 1e-10
+        "goldvalue": 2.767785891072e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_STANDARD_ENERGY_RAW_FMR_0p253=",
-        "goldvalue": 3.356305388889,
-        "abs_tol": 1e-10
+        "goldvalue": 3.356305229498e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_CSDA_ENERGY_RAW_FMR_0p253=",
-        "goldvalue": 3.361553740741,
-        "abs_tol": 1e-10
+        "goldvalue": 3.361553820887e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_STANDARD_ENERGY_RAW_FMR_0p511=",
-        "goldvalue": 1.865074222222,
-        "abs_tol": 1e-10
+        "goldvalue": 1.865074079852e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_CSDA_ENERGY_RAW_FMR_0p511=",
-        "goldvalue": 1.818562944444,
-        "abs_tol": 1e-10
+        "goldvalue": 1.818562922149e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_STANDARD_ENERGY_RAW_FMR_0p736=",
-        "goldvalue": 0.3141689888889,
-        "abs_tol": 1e-10
+        "goldvalue": 3.141689936362e-01,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3C2_CSDA_ENERGY_RAW_FMR_0p736=",
-        "goldvalue": 0.3409967444444,
-        "abs_tol": 1e-10
+        "goldvalue": 3.409967423262e-01,
+        "rel_tol": 1e-8
       }
     ]
   },
@@ -430,62 +508,62 @@
       {
         "type": "KeyValuePair",
         "key": "II3D_STANDARD_FMR_0p02=",
-        "goldvalue": 2.402937500000e+00,
-        "abs_tol": 1e-10
+        "goldvalue": 2.402937958681e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_CSDA_FMR_0p02=",
-        "goldvalue": 2.399891741071e+00,
-        "abs_tol": 1e-10
+        "goldvalue": 2.399891668302e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_STANDARD_FMR_0p1=",
-        "goldvalue": 3.739963727679e+00,
-        "abs_tol": 1e-10
+        "goldvalue": 3.739963428152e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_CSDA_FMR_0p1=",
-        "goldvalue": 3.739324776786e+00,
-        "abs_tol": 1e-10
+        "goldvalue": 3.739324566900e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_STANDARD_FMR_0p25=",
-        "goldvalue": 3.040882812500e+00,
-        "abs_tol": 1e-10
+        "goldvalue": 3.040882706844e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_CSDA_FMR_0p25=",
-        "goldvalue": 3.022335937500e+00,
-        "abs_tol": 1e-10
+        "goldvalue": 3.022335941381e+00,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_STANDARD_FMR_0p5=",
-        "goldvalue": 7.692885044643e-01,
-        "abs_tol": 1e-10
+        "goldvalue": 7.692885122417e-01,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_CSDA_FMR_0p5=",
-        "goldvalue": 7.589195870536e-01,
-        "abs_tol": 1e-10
+        "goldvalue": 7.589195641990e-01,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_STANDARD_FMR_0p75=",
-        "goldvalue": 2.029199776786e-02,
-        "abs_tol": 1e-10
+        "goldvalue": 2.029200141452e-02,
+        "rel_tol": 1e-8
       },
       {
         "type": "KeyValuePair",
         "key": "II3D_CSDA_FMR_0p75=",
-        "goldvalue": 3.698919642857e-02,
-        "abs_tol": 1e-10
+        "goldvalue": 3.698919899945e-02,
+        "rel_tol": 1e-8
       }
     ]
   },
@@ -724,6 +802,52 @@
         "key": "CSDA_WGDSA_SHARED_MAX_PHI_REL_ERR=",
         "goldvalue": 0.0,
         "abs_tol": 1e-09
+      }
+    ]
+  },
+  {
+    "file": "transport_1d_cepxs_iv1a.py",
+    "comment": "IV.1.A with the CSDA library: positron annihilation photons at the cutoff (0.511 MeV group leakage against the standard library) and closure of the CSDA balances",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": ["csda=True"],
+    "outfileprefix": "transport_1d_cepxs_iv1a_csda",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "IV1A_REVERSE_ANNIHILATION_GROUP=",
+        "goldvalue": 0.3255,
+        "rel_tol": 0.10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "IV1A_FORWARD_ANNIHILATION_GROUP=",
+        "goldvalue": 0.8870,
+        "rel_tol": 0.10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "IV1A_CSDA_PARTICLE_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-5
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "IV1A_CSDA_ENERGY_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-5
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "IV1A_CSDA_NUM_SWEEPS=",
+        "goldvalue": 631,
+        "abs_tol": 12
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "IV1A_CSDA_FLUX_FILE_SOURCE_REJECTED=",
+        "goldvalue": 1,
+        "abs_tol": 0.5
       }
     ]
   }

@@ -4,6 +4,7 @@
 #include "framework/field_functions/interpolation/ffinter_point.h"
 
 #include "framework/field_functions/field_function_grid_based.h"
+#include "framework/field_functions/interpolation/point_support.h"
 #include "framework/math/spatial_discretization/spatial_discretization.h"
 #include "framework/mesh/mesh/mesh.h"
 #include "framework/logging/log.h"
@@ -26,23 +27,21 @@ FieldFunctionInterpolationPoint::RebuildPointLocationData()
   if (not field_function_)
     throw std::logic_error("Unassigned field function in point field function interpolator.");
 
-  const auto& grid = field_function_->GetSpatialDiscretization().GetGrid();
+  const auto& sdm = field_function_->GetSpatialDiscretization();
+  const auto& grid = sdm.GetGrid();
   std::vector<uint64_t> cells_potentially_owning_point;
+  Vector<double> shape_values;
   for (const auto& cell : grid->GetLocalCells())
-  {
-    const auto& vcc = cell->centroid;
-    const auto& poi = point_of_interest_;
-    const auto nudged_point = poi + 1.0e-6 * (vcc - poi);
-    if (grid->CheckPointInsideCell(*cell, nudged_point))
+    if (grid->CheckPointInsideCell(*cell, point_of_interest_) and
+        EvaluatePointShapeValues(sdm.GetCellMapping(*cell), point_of_interest_, shape_values))
       cells_potentially_owning_point.push_back(cell->global_id);
-  }
 
   std::vector<uint64_t> recvbuf;
   mpi_comm.all_gather(cells_potentially_owning_point, recvbuf);
 
   if (recvbuf.empty())
   {
-    throw std::logic_error("FieldFunctionInterpolationPoint::Initialize: No cell identified "
+    throw std::logic_error("FieldFunctionInterpolationPoint: No cell identified "
                            "containing the specified point.");
   }
 
@@ -66,10 +65,14 @@ FieldFunctionInterpolationPoint::RebuildPointLocationData()
 void
 FieldFunctionInterpolationPoint::Execute()
 {
+  has_result_ = false;
   RebuildPointLocationData();
 
   if (not locally_owned_)
+  {
+    has_result_ = true;
     return;
+  }
 
   const auto& ref_ff = *field_function_;
   const auto& sdm = ref_ff.GetSpatialDiscretization();
@@ -97,11 +100,14 @@ FieldFunctionInterpolationPoint::Execute()
   point_value_ = 0.0;
   for (size_t i = 0; i < num_nodes; ++i)
     point_value_ += node_dof_values[i] * shape_values(i);
+  has_result_ = true;
 }
 
 double
 FieldFunctionInterpolationPoint::GetPointValue() const
 {
+  if (not has_result_)
+    throw std::logic_error("Execute the point interpolator before getting its value.");
   double global_point_value = 0.0;
   mpi_comm.all_reduce(point_value_, global_point_value, mpi::op::sum<double>());
   return global_point_value;

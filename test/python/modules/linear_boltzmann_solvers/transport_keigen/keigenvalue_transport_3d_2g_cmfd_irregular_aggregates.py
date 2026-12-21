@@ -20,6 +20,9 @@ Checks:
   CMFD_IRREG_K_ERR: |k_cmfd / k_reference - 1|.
 """
 
+# The comparison uses the unaccelerated eigenvalue on this mesh. The 2e-08 limit allows for
+# iteration and roundoff errors.
+
 import os
 import sys
 
@@ -28,14 +31,13 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.solver import (DiscreteOrdinatesProblem, PowerIterationKEigenSolver,
-                                 CMFDAcceleration)
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.solver import (DiscreteOrdinatesProblem, PowerIterationKEigenSolver,
+                             CMFDAcceleration)
+from pyopensn.logvol import RPPLogicalVolume
 
 
 def solve(use_cmfd):

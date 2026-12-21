@@ -5,11 +5,13 @@
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep/spds/aah.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep/fluds/aah_fluds.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/discrete_ordinates_problem.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep/sweep_setup_error.h"
 #include "framework/math/quadratures/angular/product_quadrature.h"
 #include "framework/math/quadratures/angular/curvilinear_product_quadrature.h"
 #include "framework/logging/log.h"
 #include "framework/runtime.h"
 #include <algorithm>
+#include <string>
 #include <unordered_map>
 
 namespace opensn
@@ -147,7 +149,9 @@ SweepScheduler::InitializeAlgoDOG()
       rule_values_.push_back(new_rule_vals);
     }
     else
-      throw std::runtime_error("InitializeAlgoDOG: Failed to find location depth");
+      throw std::runtime_error("SweepScheduler: angle set " + std::to_string(angleset->GetID()) +
+                               " of groupset " + std::to_string(angleset->GetGroupsetID()) +
+                               " has no location depth.");
   } // for anglesets
 
   std::stable_sort(
@@ -203,22 +207,36 @@ SweepScheduler::ScheduleAlgoFIFO(SweepChunk& sweep_chunk)
   for (auto& angle_set : angle_agg_)
     angle_set->ResetDependencyCounter();
 
-  // Loop over AngleSetGroups
-  bool finished = false;
-  while (not finished)
+  // A stalled set may depend on a set still waiting for admission.
+  auto& active = fifo_active_angle_sets_;
+  active.clear();
+  auto next = angle_agg_.begin();
+  while (not active.empty() or next != angle_agg_.end())
   {
-    finished = true;
-
-    for (auto& angle_set : angle_agg_)
+    bool progressed = false;
+    const auto Advance = [&](AngleSet* angle_set)
     {
-      AngleSetStatus status = angle_set->AngleSetAdvance(sweep_chunk, AngleSetStatus::EXECUTE);
-      if (status != AngleSetStatus::FINISHED)
-        finished = false;
-    } // for angleset
-  } // while not finished
+      const auto status = angle_set->AngleSetAdvance(sweep_chunk, AngleSetStatus::EXECUTE);
+      const bool finished = status == AngleSetStatus::FINISHED;
+      if (finished or status == AngleSetStatus::EXECUTED_CELLS)
+        progressed = true;
+      return finished;
+    };
+    std::erase_if(active, Advance);
+    while (not progressed and next != angle_agg_.end())
+    {
+      auto* angle_set = (next++)->get();
+      if (not Advance(angle_set))
+        active.push_back(angle_set);
+    }
+  }
+
+  // Host CBC requires this barrier, because its ordinary messages reuse their tags every sweep. No
+  // rank may start the next sweep while another rank can still receive ordinary messages from this
+  // one.
+  opensn::mpi_comm.barrier();
 
   // Receive delayed data
-  opensn::mpi_comm.barrier();
   bool received_delayed_data = false;
   while (not received_delayed_data)
   {
@@ -244,44 +262,70 @@ SweepScheduler::ScheduleAlgoFIFO(SweepChunk& sweep_chunk)
 void
 SweepScheduler::ScheduleAlgoAAO(SweepChunk& sweep_chunk)
 {
-  throw std::runtime_error("SweepScheduler::ScheduleAlgoAAO: AAO scheduling is only "
+  throw std::runtime_error("SweepScheduler: AAO scheduling is only "
                            "available for builds with GPU support.");
 }
 
 void
 SweepScheduler::ScheduleAlgoAsyncFIFO(SweepChunk& sweep_chunk)
 {
-  throw std::runtime_error("SweepScheduler::ScheduleAlgoAsyncFIFO: ASYNC_FIFO scheduling is only "
+  throw std::runtime_error("SweepScheduler: ASYNC_FIFO scheduling is only "
                            "available for builds with GPU support.");
 }
 
 void
 SweepScheduler::ScheduleAlgoAAOFused(SweepChunk& sweep_chunk)
 {
-  throw std::runtime_error("SweepScheduler::ScheduleAlgoAAOFused: ALL_AT_ONCE_FUSED scheduling "
+  throw std::runtime_error("SweepScheduler: ALL_AT_ONCE_FUSED scheduling "
                            "is only available for builds with GPU support.");
 }
 
 #endif // __OPENSN_WITH_GPU__
 
 void
+SweepScheduler::PrepareForSolve()
+{
+  if (scheduler_type_ == SchedulingAlgorithm::FIRST_IN_FIRST_OUT)
+    fifo_active_angle_sets_.reserve(angle_agg_.GetNumAngleSets());
+  sweep_chunk_.FetchFluxBlocks();
+  sweep_chunk_.ReserveSweepBuffers();
+}
+
+void
 SweepScheduler::Sweep()
 {
-  // Fetch the flux blocks on this thread before any kernel runs, and before BeginSweep reads
-  // them; a solver may have redirected them.
-  sweep_chunk_.FetchFluxBlocks();
-  sweep_chunk_.BeginSweep();
-  if (scheduler_type_ == SchedulingAlgorithm::ASYNC_FIFO)
-    ScheduleAlgoAsyncFIFO(sweep_chunk_);
-  else if (scheduler_type_ == SchedulingAlgorithm::FIRST_IN_FIRST_OUT)
-    ScheduleAlgoFIFO(sweep_chunk_);
-  else if (scheduler_type_ == SchedulingAlgorithm::ALL_AT_ONCE)
-    ScheduleAlgoAAO(sweep_chunk_);
-  else if (scheduler_type_ == SchedulingAlgorithm::ALL_AT_ONCE_FUSED)
-    ScheduleAlgoAAOFused(sweep_chunk_);
-  else if (scheduler_type_ == SchedulingAlgorithm::DEPTH_OF_GRAPH)
-    ScheduleAlgoDOG(sweep_chunk_);
-  sweep_chunk_.EndSweep();
+  try
+  {
+    const auto prepare = [&]
+    {
+      // A solver can redirect the flux blocks between sweeps.
+      sweep_chunk_.FetchFluxBlocks();
+      sweep_chunk_.BeginSweep();
+    };
+    // Other ranks can already be communicating if preparation fails here.
+    if (mpi_comm.size() > 1)
+      detail::RunSweepStepOrAbort(prepare, "Sweep preparation");
+    else
+      prepare();
+
+    if (scheduler_type_ == SchedulingAlgorithm::ASYNC_FIFO)
+      ScheduleAlgoAsyncFIFO(sweep_chunk_);
+    else if (scheduler_type_ == SchedulingAlgorithm::FIRST_IN_FIRST_OUT)
+      ScheduleAlgoFIFO(sweep_chunk_);
+    else if (scheduler_type_ == SchedulingAlgorithm::ALL_AT_ONCE)
+      ScheduleAlgoAAO(sweep_chunk_);
+    else if (scheduler_type_ == SchedulingAlgorithm::ALL_AT_ONCE_FUSED)
+      ScheduleAlgoAAOFused(sweep_chunk_);
+    else if (scheduler_type_ == SchedulingAlgorithm::DEPTH_OF_GRAPH)
+      ScheduleAlgoDOG(sweep_chunk_);
+    sweep_chunk_.EndSweep();
+    sweep_chunk_.CopyDestinationPsiToHost();
+  }
+  catch (...)
+  {
+    sweep_chunk_.ReleaseMassWeightedSource();
+    throw;
+  }
 
   // Every scheduler has left the scalar flux moments, outflows, and angular flux on the host.
   if (deterministic_sweeps_)
@@ -289,13 +333,19 @@ SweepScheduler::Sweep()
 }
 
 void
-SweepScheduler::PrepareForSweep(bool use_boundary_source, bool zero_incoming_delayed_psi)
+SweepScheduler::PrepareForSweep(bool use_boundary_source,
+                                bool zero_incoming_delayed_psi,
+                                bool zero_destination_phi)
 {
   if (zero_incoming_delayed_psi)
     angle_agg_.ZeroIncomingDelayedPsi();
   angle_agg_.ZeroOutgoingDelayedPsi();
   sweep_chunk_.ZeroDestinationPsi();
-  sweep_chunk_.ZeroDestinationPhi();
+  const bool device_scheduler = scheduler_type_ == SchedulingAlgorithm::ASYNC_FIFO or
+                                scheduler_type_ == SchedulingAlgorithm::ALL_AT_ONCE or
+                                scheduler_type_ == SchedulingAlgorithm::ALL_AT_ONCE_FUSED;
+  if (zero_destination_phi and not device_scheduler)
+    sweep_chunk_.ZeroDestinationPhi();
   sweep_chunk_.SetBoundarySourceActiveFlag(use_boundary_source);
 }
 

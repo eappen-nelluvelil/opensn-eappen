@@ -1,5 +1,200 @@
 [
   {
+    "file": "restart_moment_order.py",
+    "comment": "Flux moments read from a restart follow their harmonic when the standard and Galerkin rules order the P1 harmonics differently (exact comparison)",
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_MOMENT_ORDER=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "restart_shards_write.py",
+    "comment": "Write a steady-state restart of a reflecting absorber with unit flux on four ranks for restart_shards_read.py",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_SHARDS_WRITE=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "restart_shards_read.py",
+    "comment": "Two ranks read a four-rank restart with unit flux. All ranks reject a restart in which one file has another format version, node coordinate, harmonic label or quadrature, and a file without harmonic labels is still read",
+    "num_procs": 2,
+    "weight_class": "short",
+    "dependency": "restart_shards_write.py",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_SHARDS_READ=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "restart_quadrature.py",
+    "outfileprefix": "restart_quadrature_aah_1",
+    "comment": "Reading a steady-state restart keeps the scalar flux exactly, also with other directions or another number of directions (AAH, one rank)",
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_QUADRATURE_PASS=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "restart_quadrature.py",
+    "outfileprefix": "restart_quadrature_aah_2",
+    "comment": "Reading a steady-state restart keeps the scalar flux exactly, also with other directions or another number of directions (AAH, two ranks)",
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_QUADRATURE_PASS=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "restart_quadrature.py",
+    "outfileprefix": "restart_quadrature_cbc_2",
+    "comment": "Reading a steady-state restart keeps the scalar flux exactly, also with other directions or another number of directions (CBC, two ranks)",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_QUADRATURE_PASS=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "groupset_moment_layout.py",
+    "comment": "Reject groupsets whose quadratures list different harmonics or order them differently",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {"type": "KeyValuePair", "key": "LAYOUT_P1_REJECTED_RANKS=", "goldvalue": 2, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "LAYOUT_P2_REJECTED_RANKS=", "goldvalue": 2, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "restart_lagged_flux_roundtrip.py",
+    "outfileprefix": "restart_lagged_flux_reset",
+    "args": ["reset=True"],
+    "comment": "A steady-state restart whose lagged angular flux has another layout or partition starts from zero lagged angular flux, also on a problem that holds lagged flux from an earlier solve (anchor: a new problem that reads a restart without lagged flux)",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {"type": "KeyValuePair", "key": "LAGGED_RESET_LAYOUT_REL_DIFF=", "goldvalue": 0.0, "abs_tol": 1e-09},
+      {"type": "KeyValuePair", "key": "LAGGED_RESET_PARTITION_REL_DIFF=", "goldvalue": 0.0, "abs_tol": 1e-09},
+      {"type": "KeyValuePair", "key": "LAGGED_RESET_SENSITIVE=", "goldvalue": 1, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "restart_lagged_flux_roundtrip.py",
+    "comment": "A restart keeps the lagged angular flux of opposing reflecting boundaries: one sweep from the restart gives the converged flux of an uninterrupted host AAH solve (host AAH)",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {"type": "KeyValuePair", "key": "LAGGED_ROUNDTRIP_REL_DIFF=", "goldvalue": 0.0, "abs_tol": 1e-09},
+      {"type": "KeyValuePair", "key": "LAGGED_ROUNDTRIP_SENSITIVE=", "goldvalue": 1, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "restart_lagged_flux_roundtrip.py",
+    "comment": "A restart keeps the lagged angular flux of opposing reflecting boundaries: one sweep from the restart gives the converged flux of an uninterrupted host AAH solve (device AAH)",
+    "outfileprefix": "restart_lagged_flux_roundtrip_gpu",
+    "num_procs": 2,
+    "weight_class": "short",
+    "requires_gpu": true,
+    "args": [
+      "use_gpus=True"
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "LAGGED_ROUNDTRIP_REL_DIFF=", "goldvalue": 0.0, "abs_tol": 1e-09},
+      {"type": "KeyValuePair", "key": "LAGGED_ROUNDTRIP_SENSITIVE=", "goldvalue": 1, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "balance_inactive_transfer.py",
+    "comment": "Transfer beyond the modeled energy interval appears separately from material absorption",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "ACTIVE_ABSORPTION=",
+        "goldvalue": 1.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "INACTIVE_TRANSFER=",
+        "goldvalue": 1.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "ACTIVE_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FULL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FULL_HAS_INACTIVE=",
+        "goldvalue": 0,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "point_source_near_face.py",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MaxPointProductionError=",
+        "goldvalue": 0.0,
+        "abs_tol": 1.0e-10
+      }
+    ]
+  },
+  {
     "file": "1g_infinite_pure_absorber_balance_gmres.py",
     "comment": "Infinite, 1g, pure absorber, with balance using GMRES",
     "num_procs": 3,
@@ -27,13 +222,37 @@
         "type": "KeyValuePair",
         "key": "Max-value1=",
         "goldvalue": 0.49903,
-        "abs_tol": 0.0001
+        "abs_tol": 1e-05
       },
       {
         "type": "KeyValuePair",
         "key": "Max-value2=",
         "goldvalue": 0.000718243,
-        "abs_tol": 0.0001
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "transport_1d_1.py",
+    "outfileprefix": "transport_1d_1_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "1D LinearBSolver Test - PWLD (CBC)",
+    "num_procs": 3,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value1=",
+        "goldvalue": 0.49903,
+        "abs_tol": 1e-05
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value2=",
+        "goldvalue": 0.000718243,
+        "abs_tol": 1e-08
       }
     ]
   },
@@ -86,13 +305,37 @@
         "type": "KeyValuePair",
         "key": "Max-value1=",
         "goldvalue": 0.50758,
-        "abs_tol": 0.0001
+        "abs_tol": 1e-05
       },
       {
         "type": "KeyValuePair",
         "key": "Max-value2=",
         "goldvalue": 0.000252527,
-        "abs_tol": 0.0001
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_1_poly.py",
+    "outfileprefix": "transport_2d_1_poly_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "2D LinearBSolver Test - PWLD (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value1=",
+        "goldvalue": 0.50758,
+        "abs_tol": 1e-05
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value2=",
+        "goldvalue": 0.000252527,
+        "abs_tol": 1e-08
       }
     ]
   },
@@ -293,6 +536,30 @@
     ]
   },
   {
+    "file": "transport_3d_5_cycles_2_restart.py",
+    "outfileprefix": "transport_3d_5_cycles_2_restart_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D LinearBSolver Test STAR-CCM+ mesh restart - PWLD (CBC)",
+    "num_procs": 4,
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value1=",
+        "goldvalue": 6.55387,
+        "abs_tol": 0.0001
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value2=",
+        "goldvalue": 1.0294,
+        "abs_tol": 0.0001
+      }
+    ]
+  },
+  {
     "file": "transport_3d_5_cycles_2_crichardson.py",
     "comment": "3D LinearBSolver Test STAR-CCM+ mesh with Classic Richardson - PWLD",
     "num_procs": 4,
@@ -470,13 +737,13 @@
         "type": "KeyValuePair",
         "key": "Max-value1=",
         "goldvalue": 0.50758,
-        "abs_tol": 0.0001
+        "abs_tol": 1e-05
       },
       {
         "type": "KeyValuePair",
         "key": "Max-value2=",
         "goldvalue": 0.000252527,
-        "abs_tol": 0.0001
+        "abs_tol": 1e-08
       }
     ]
   },
@@ -501,7 +768,7 @@
   },
   {
     "file": "aah_send_window.py",
-    "comment": "AAH sweep limited to 1 posted send per rank (max_mpi_outstanding_sends), with split messages and delayed successors from partition cycles, agrees bitwise with the unlimited run and conserves particles. CBC rejects the option.",
+    "comment": "The AAH sweep uses one posted send per rank (max_mpi_outstanding_sends), split messages, and delayed successors from partition cycles. It agrees bitwise with the unlimited run and conserves particles. GPU sweeps reject this option.",
     "outfileprefix": "aah_send_window_steady",
     "num_procs": 4,
     "args": [
@@ -511,7 +778,7 @@
       {"type": "KeyValuePair", "key": "SEND_WINDOW_PHI_MATCH=", "goldvalue": 1, "abs_tol": 0},
       {"type": "KeyValuePair", "key": "SEND_WINDOW_LEAKAGE_MATCH=", "goldvalue": 1, "abs_tol": 0},
       {"type": "KeyValuePair", "key": "SEND_WINDOW_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-10},
-      {"type": "KeyValuePair", "key": "SEND_WINDOW_CBC_REJECTED=", "goldvalue": 1, "abs_tol": 0}
+      {"type": "KeyValuePair", "key": "SEND_WINDOW_GPU_REJECTED=", "goldvalue": 1, "abs_tol": 0}
     ]
   },
   {
@@ -530,7 +797,7 @@
   },
   {
     "file": "transport_2d_4a_dsa_ortho.py",
-    "comment": "2D LinearBSolver test of a block of graphite with an air cavity. DSA and TG. One AGS pass (max_ags_iterations=1); Max-value1 (group 39) and Max-value2 (group 120) are checked against the fully converged values 0.1447349 and 1.896061 (AGS tolerance 1e-10, FGMRES, WGDSA and TGDSA tolerances 1e-10, 4 ranks) within the one-pass error, which is below 0.8% in group 120 for the DSA boundary closures and penalty lengths tested",
+    "comment": "2D LinearBSolver test of a block of graphite with an air cavity. DSA and TG. One AGS pass (max_ags_iterations=1); Max-value1 (group 39) and Max-value2 (group 120) are checked against the fully converged values 0.1447349 and 1.896061 (AGS tolerance 1e-10, FGMRES, WGDSA and TGDSA tolerances 1e-10, 4 ranks) within the one-pass error, which is below 0.8% in group 120 for the DSA boundary closures and penalty lengths tested; Max-value1 within 5e-5 (the closure R one-pass value is 0.14471)",
     "num_procs": 4,
     "checks": [
       {
@@ -549,7 +816,7 @@
         "type": "KeyValuePair",
         "key": "Max-value1=",
         "goldvalue": 0.14473,
-        "abs_tol": 2e-05
+        "abs_tol": 5e-05
       },
       {
         "type": "KeyValuePair",
@@ -561,7 +828,7 @@
   },
   {
     "file": "transport_2d_4a_dsa_ortho.py",
-    "comment": "Same as transport_2d_4a_dsa_ortho with the Dirichlet DSA boundary closure and the cell-wide MIP penalty length (the behaviour before the Marshak and face_side defaults); same converged reference values, with the Max-value1 tolerance widened to 5e-5 as in the closure R variant",
+    "comment": "Same as transport_2d_4a_dsa_ortho with the Dirichlet DSA boundary closure and the cell-wide MIP penalty length (OpenSn's original behaviour); same converged reference values, with the Max-value1 tolerance of 5e-5 used for the default",
     "outfileprefix": "transport_2d_4a_dsa_ortho_dirichlet_cell",
     "num_procs": 4,
     "args": [
@@ -597,11 +864,11 @@
   },
   {
     "file": "transport_2d_4a_dsa_ortho.py",
-    "comment": "Same as transport_2d_4a_dsa_ortho with the closure R DSA boundary closure; same converged reference values, with the one-pass tolerance of Max-value1 widened to 5e-5 (the closure R one-pass value is 0.14471)",
-    "outfileprefix": "transport_2d_4a_dsa_ortho_closure_r",
+    "comment": "Same as transport_2d_4a_dsa_ortho with the Marshak DSA boundary closure; same converged reference values, with the one-pass tolerance of Max-value1 tightened to 2e-5",
+    "outfileprefix": "transport_2d_4a_dsa_ortho_marshak",
     "num_procs": 4,
     "args": [
-      "boundary_closure=\"closure_r\""
+      "boundary_closure=\"marshak\""
     ],
     "checks": [
       {
@@ -620,13 +887,67 @@
         "type": "KeyValuePair",
         "key": "Max-value1=",
         "goldvalue": 0.14473,
-        "abs_tol": 5e-05
+        "abs_tol": 2e-05
       },
       {
         "type": "KeyValuePair",
         "key": "Max-value2=",
         "goldvalue": 1.89606,
         "abs_tol": 0.02
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_dsa_thick_boundary.py",
+    "comment": "WGDSA with the default boundary closure (closure R) on boundary cells 100 mean free paths thick: c = 0.99 square, source iteration capped at 10, which converges with closure R (5 iterations) or Dirichlet (6) but not with Marshak (19); values checked against the unaccelerated source-iteration solution (transport_2d_dsa_thick_boundary_no_dsa)",
+    "num_procs": 4,
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "WGS groups [0-0] iteration =",
+        "wordnum": 23,
+        "gold": "converged"
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value=",
+        "goldvalue": 0.16789276,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Avg-value=",
+        "goldvalue": 0.11668019,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_dsa_thick_boundary.py",
+    "comment": "Reference for transport_2d_dsa_thick_boundary: the same problem without WGDSA, unaccelerated source iteration converges in 1840 iterations (limit 4000)",
+    "outfileprefix": "transport_2d_dsa_thick_boundary_no_dsa",
+    "num_procs": 4,
+    "args": [
+      "wgdsa=\"off\""
+    ],
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "WGS groups [0-0] iteration =",
+        "wordnum": 23,
+        "gold": "converged"
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value=",
+        "goldvalue": 0.16789276,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Avg-value=",
+        "goldvalue": 0.11668019,
+        "abs_tol": 1e-06
       }
     ]
   },
@@ -850,7 +1171,31 @@
         "type": "KeyValuePair",
         "key": "Max-value2=",
         "goldvalue": 0.000376339,
+        "abs_tol": 1e-07
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_1_poly_parmetis.py",
+    "outfileprefix": "transport_3d_1_poly_parmetis_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "3D LinearBSolver Test Ortho Grid Parmetis - PWLD (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value1=",
+        "goldvalue": 0.52745,
         "abs_tol": 0.0001
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value2=",
+        "goldvalue": 0.000376339,
+        "abs_tol": 1e-07
       }
     ]
   },
@@ -949,6 +1294,97 @@
     ]
   },
   {
+    "file": "transport_3d_void_duct_dsa.py",
+    "comment": "3D void dog-leg duct through a c = 0.99 scatterer with WGDSA. The void diffusion coefficient is V / S = 3240 / 2232 cm, counted independently from the duct geometry. The within-group iteration limit of 18 is met with it (14 iterations) but not with the previous void coefficient of 3.3e11 cm (29). The particle balance anchors the converged solution.",
+    "num_procs": 4,
+    "args": [
+      "wgs_max_its=18"
+    ],
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "WGS groups [0-0] iteration =",
+        "wordnum": 18,
+        "gold": "converged"
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BALANCE_REL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-07
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_void_duct_dsa.py",
+    "comment": "The void dog-leg duct with sigma_t = 1e-6 /cm in the duct, which the problem option dsa_void_sigma_tr = 1e-3 makes a void. WGDSA then uses D = V / S in the duct and meets the within-group iteration limit of 18. Without the option the duct uses D = 1 / (3e-6) cm and does not.",
+    "num_procs": 4,
+    "args": [
+      "wgs_max_its=18",
+      "void_sigma_t=1.0e-6",
+      "dsa_void_sigma_tr=1.0e-3"
+    ],
+    "outfileprefix": "transport_3d_void_duct_dsa_option",
+    "weight_class": "intermediate",
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "WGS groups [0-0] iteration =",
+        "wordnum": 18,
+        "gold": "converged"
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BALANCE_REL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-07
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_dsa_void_regions.py",
+    "comment": "One void material fills a 12 cm cavity (V / S = 3 cm) and twelve 0.1 cm slits. WGDSA uses the largest V / S of the material's 13 connected regions, 3 cm, and source iteration converges within the limit of 40 (20 to 25 iterations). The V / S of the whole material, 0.54 cm, makes it diverge. On 4 ranks the cavity region is joined across partitions.",
+    "num_procs": 4,
+    "args": [
+      "wgs_max_its=40"
+    ],
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "status = converged"
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BALANCE_REL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "transport_1d_spherical_dsa_void_shell.py",
+    "comment": "A void shell from r = 12 to 18 cm between scattering regions of a sphere. WGDSA uses V / S = 2.92308 cm, with both measures weighted by r^2, and source iteration converges within the limit of 20 (12 iterations). The slab length of the shell over the area of its spherical walls makes it diverge. On 2 ranks the shell region is joined across partitions.",
+    "num_procs": 2,
+    "args": [
+      "wgs_max_its=20"
+    ],
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "StrCompare",
+        "key": "status = converged"
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BALANCE_REL=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
     "file": "transport_3d_3a_dsa_ortho.py",
     "comment": "3D LinearBSolver test of a block of graphite with an air cavity. DSA and TG. One AGS pass (max_ags_iterations=1); Max-value1 (group 39) and Max-value2 (group 120) are checked against the fully converged values 0.0949528 and 0.0944793 (AGS tolerance 1e-10, FGMRES, WGDSA and TGDSA tolerances 1e-10, 4 ranks), Max-value2 within the one-pass error, which is below 0.2% for the DSA boundary closures and penalty lengths tested",
     "num_procs": 4,
@@ -1019,7 +1455,7 @@
   },
   {
     "file": "transport_3d_3a_dsa_ortho.py",
-    "comment": "Same as transport_3d_3a_dsa_ortho with the Dirichlet DSA boundary closure and the cell-wide MIP penalty length (the behaviour before the Marshak and face_side defaults); same converged reference values",
+    "comment": "Same as transport_3d_3a_dsa_ortho with the Dirichlet DSA boundary closure and the cell-wide MIP penalty length (OpenSn's original behaviour); same converged reference values",
     "outfileprefix": "transport_3d_3a_dsa_ortho_dirichlet_cell",
     "num_procs": 4,
     "args": [
@@ -1056,11 +1492,11 @@
   },
   {
     "file": "transport_3d_3a_dsa_ortho.py",
-    "comment": "Same as transport_3d_3a_dsa_ortho with the closure R DSA boundary closure; same converged reference values",
-    "outfileprefix": "transport_3d_3a_dsa_ortho_closure_r",
+    "comment": "Same as transport_3d_3a_dsa_ortho with the Marshak DSA boundary closure; same converged reference values",
+    "outfileprefix": "transport_3d_3a_dsa_ortho_marshak",
     "num_procs": 4,
     "args": [
-      "boundary_closure=\"closure_r\""
+      "boundary_closure=\"marshak\""
     ],
     "weight_class": "intermediate",
     "checks": [
@@ -1131,6 +1567,28 @@
   },
   {
     "file": "transport_3d_4_cycles_1_gpu.py",
+    "outfileprefix": "transport_3d_4_cycles_1_gpu_threads1",
+    "comment": "3D LinearBSolver Test Extruded-Unstructured Mesh with cycles - PWLD (all-at-once GPU thread pool capped at 1 thread per rank)",
+    "requires_gpu": "True",
+    "num_procs": 4,
+    "env": {"OPENSN_NUM_THREADS": 1},
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value1=",
+        "goldvalue": 5.55349e-01,
+        "abs_tol": 0.0001
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Max-value2=",
+        "goldvalue": 4.08422e-10,
+        "abs_tol": 0.0001
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_4_cycles_1_gpu.py",
     "outfileprefix": "transport_3d_4_cycles_1_fused_gpu",
     "comment": "3D LinearBSolver Test Extruded-Unstructured Mesh with cycles - PWLD (fused AAO GPU scheduler)",
     "requires_gpu": "True",
@@ -1182,6 +1640,24 @@
     "file": "restart_repartition.py",
     "comment": "Steady-state restart remaps flux moments across different MPI partitions",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_REPARTITION_PASS=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "restart_repartition.py",
+    "outfileprefix": "restart_repartition_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Steady-state restart remaps flux moments across different MPI partitions (CBC)",
+    "num_procs": 4,
+    "weight_class": "short",
     "checks": [
       {
         "type": "KeyValuePair",
@@ -1364,7 +1840,11 @@
     ]
   },
   {
-    "file": "reed_balance_cbc.py",
+    "file": "reed_balance.py",
+    "outfileprefix": "reed_balance_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "comment": "1D LinearBSolver Reed problem with balance printout (CBC)",
     "num_procs": 1,
     "weight_class": "short",
@@ -1490,6 +1970,42 @@
     ]
   },
   {
+    "file": "hdpe_balance.py",
+    "outfileprefix": "hdpe_balance_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "1D 172-group infinite with balance (CBC)",
+    "num_procs": 3,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "Absorption=",
+        "goldvalue": 1000.0,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "Production=",
+        "goldvalue": 1000.0,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "InFlow=",
+        "goldvalue": 12365.98,
+        "abs_tol": 1e-06
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "OutFlow=",
+        "goldvalue": 12365.98,
+        "abs_tol": 1e-06
+      }
+    ]
+  },
+  {
     "file": "1g_infinite_pure_absorber_balance_richardson.py",
     "comment": "Infinite, 1g, pure absorber, with balance using Richardson",
     "num_procs": 3,
@@ -1529,6 +2045,42 @@
     "file": "richardson_lagged_psi_convergence.py",
     "comment": "Classic Richardson lagged angular-flux test converges at its tolerance when lagged fluxes are near zero (tet cube with inter-rank sweep cycles; particle balance of both solves, GMRES reference)",
     "num_procs": 4,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "RICHARDSON_CONVERGED=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PHI_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RICHARDSON_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "GMRES_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "richardson_lagged_psi_convergence.py",
+    "comment": "Classic Richardson converges at its tolerance on a tet cube whose partitions depend on each other in cycles (particle balance of both solves, GMRES reference) (CBC)",
+    "outfileprefix": "richardson_lagged_psi_convergence_cbc",
+    "num_procs": 4,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
     "checks": [
       {
         "type": "KeyValuePair",
@@ -2049,14 +2601,14 @@
   },
   {
     "file": "problem_configuration_rejections.py",
-    "comment": "Problem configuration rules reject incomplete or non-consecutive groupset partitions, missing cross sections on one rank (reduced across ranks), short cross sections, restart options, TGDSA on a single-group groupset, missing quadratures, combined violations, spherical/RZ meshes on the Cartesian problem, azimuthal aggregation on unstructured RZ meshes, non-planar reflecting boundaries (owned by one rank), and an unusable restart directory (rank 0 only). Rejected RZ and non-planar boundary changes leave the problem unchanged",
+    "comment": "Problem configuration rules reject incomplete or non-consecutive groupset partitions, missing cross sections on one rank (reduced across ranks), short cross sections, mismatched energy group bounds, restart options, TGDSA on a single-group groupset, missing quadratures, combined violations, spherical/RZ meshes on the Cartesian problem, azimuthal aggregation on unstructured RZ meshes, non-planar reflecting boundaries (owned by one rank), and an unusable restart directory (rank 0 only). Rejected RZ and non-planar boundary changes leave the problem unchanged",
     "num_procs": 2,
     "checks": [
       {
         "type": "FloatCompare",
         "key": "CONFIG_REJECTIONS_PASSED",
         "wordnum": 1,
-        "gold": 17,
+        "gold": 21,
         "abs_tol": 1e-12
       },
       {
@@ -2077,14 +2629,14 @@
   },
   {
     "file": "problem_configuration_rejections.py",
-    "comment": "Problem configuration rules reject incomplete or non-consecutive groupset partitions, missing cross sections on one rank (reduced across ranks), short cross sections, restart options, TGDSA on a single-group groupset, missing quadratures, combined violations, spherical/RZ meshes on the Cartesian problem, azimuthal aggregation on unstructured RZ meshes, non-planar reflecting boundaries (owned by one rank), and an unusable restart directory (rank 0 only). Rejected RZ and non-planar boundary changes leave the problem unchanged Uses CBC for the curvilinear problems.",
+    "comment": "Problem configuration rules reject incomplete or non-consecutive groupset partitions, missing cross sections on one rank (reduced across ranks), short cross sections, mismatched energy group bounds, restart options, TGDSA on a single-group groupset, missing quadratures, combined violations, spherical/RZ meshes on the Cartesian problem, azimuthal aggregation on unstructured RZ meshes, non-planar reflecting boundaries (owned by one rank), and an unusable restart directory (rank 0 only). Rejected RZ and non-planar boundary changes leave the problem unchanged Uses CBC for the curvilinear problems.",
     "num_procs": 2,
     "checks": [
       {
         "type": "FloatCompare",
         "key": "CONFIG_REJECTIONS_PASSED",
         "wordnum": 1,
-        "gold": 17,
+        "gold": 21,
         "abs_tol": 1e-12
       },
       {
@@ -2254,6 +2806,26 @@
   },
   {
     "file": "transport_dsa_reflecting_residual.py",
+    "comment": "The 3D cases of the WGDSA lagged-flux residual test on 4 ranks, limited to 4 iterations. CBC lags no fluxes between partitions here, only those of the reflecting boundaries.",
+    "outfileprefix": "transport_dsa_reflecting_residual_3d_np4_cbc",
+    "num_procs": 4,
+    "weight_class": "short",
+    "args": [
+      "case_set=\"3d\"",
+      "sweep_type=\"CBC\""
+    ],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "DSA_REFLECTING_RESIDUAL_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 5e-05
+      }
+    ]
+  },
+  {
+    "file": "transport_dsa_reflecting_residual.py",
     "comment": "WGDSA residual of the fluxes lagged at broken sweep cycles. The thin infinite medium is solved on a square and a cube partitioned by cell number, which gives cycles between the 2 ranks, and on non-convex quadrilaterals, which have cycles within a rank, with classic/PETSc Richardson and GMRES limited to 4 iterations. Without the residual the error is 0.34% to 1.2%.",
     "outfileprefix": "transport_dsa_reflecting_residual_cycles",
     "num_procs": 2,
@@ -2294,6 +2866,25 @@
     "file": "transport_tgdsa_two_group_infinite_medium.py",
     "comment": "TGDSA spectrum (Perron eigenvector when the Jacobi matrix has eigenvalues +/-rho), computed over the accelerated groupset only, and convergence of TGDSA alone and WGDSA+TGDSA: 2-group infinite medium, classic Richardson, exact phi from (Sigma_t - S) phi = Q",
     "num_procs": 2,
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "TGDSA_TWO_GROUP_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 1e-07
+      }
+    ]
+  },
+  {
+    "file": "transport_tgdsa_two_group_infinite_medium.py",
+    "outfileprefix": "transport_tgdsa_two_group_infinite_medium_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "TGDSA spectrum (Perron eigenvector when the Jacobi matrix has eigenvalues +/-rho), computed over the accelerated groupset only, and convergence of TGDSA alone and WGDSA+TGDSA: 2-group infinite medium, classic Richardson, exact phi from (Sigma_t - S) phi = Q (CBC)",
+    "num_procs": 2,
+    "weight_class": "short",
     "checks": [
       {
         "type": "FloatCompare",
@@ -2440,6 +3031,26 @@
     ]
   },
   {
+    "file": "restart_mixed_files.py",
+    "comment": "A steady-state restart whose rank files come from two different restarts with the same time is rejected on every rank, an unmixed restart is read, and a write that fails on one rank keeps the previous restart",
+    "num_procs": 2,
+    "checks": [
+      {"type": "KeyValuePair", "key": "RESTART_MIXED_FILES_REJECTED", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "RESTART_UNMIXED_READ", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "RESTART_FAILED_WRITE_KEPT", "goldvalue": 1, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "rank_local_errors.py",
+    "comment": "A volume-interpolator operation function, a volumetric source function and a PVTU piece write that fail on the last rank only raise the same error on every rank, so a script that catches them continues",
+    "num_procs": 3,
+    "checks": [
+      {"type": "KeyValuePair", "key": "VOLUME_FUNCTION_ERRORS_AGREED", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "SOURCE_GROUP_COUNT_ERROR_AGREED", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PVTU_ERROR_AGREED", "goldvalue": 1, "abs_tol": 0}
+    ]
+  },
+  {
     "file": "transport_fixed_source_verification.py",
     "comment": "Fixed-source verification: isotropic slab inflow/absorption/outflow vs discrete-ordinates exponentials with PWLD order, 1D/2D/3D two-group infinite medium, arbitrary vs isotropic boundary, and point-source balance",
     "num_procs": 2,
@@ -2519,6 +3130,55 @@
     ]
   },
   {
+    "file": "transport_psi_overwritten_by_sweep.py",
+    "comment": "A sweep overwrites every stored angular flux value: a source-free absorber stores exactly zero after a solve with a source",
+    "num_procs": 2,
+    "checks": [
+      {"type": "KeyValuePair", "key": "PSI_NONZERO_WITH_SOURCE", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PSI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PHI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "transport_psi_overwritten_by_sweep.py",
+    "comment": "A device sweep overwrites every stored angular flux value without clearing it first (GPU AAH, all-at-once)",
+    "outfileprefix": "transport_psi_overwritten_by_sweep_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": ["use_gpus=True"],
+    "checks": [
+      {"type": "KeyValuePair", "key": "PSI_NONZERO_WITH_SOURCE", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PSI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PHI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "transport_psi_overwritten_by_sweep.py",
+    "comment": "A device sweep overwrites every stored angular flux value without clearing it first (GPU AAH, fused all-at-once)",
+    "outfileprefix": "transport_psi_overwritten_by_sweep_fused_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": ["use_gpus=True", "fused_aao_sweep=True"],
+    "checks": [
+      {"type": "KeyValuePair", "key": "PSI_NONZERO_WITH_SOURCE", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PSI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PHI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0}
+    ]
+  },
+  {
+    "file": "transport_psi_overwritten_by_sweep.py",
+    "comment": "A device sweep overwrites every stored angular flux value without clearing it first (GPU CBC)",
+    "outfileprefix": "transport_psi_overwritten_by_sweep_cbc_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": ["sweep_type=\"CBC\"", "use_gpus=True"],
+    "checks": [
+      {"type": "KeyValuePair", "key": "PSI_NONZERO_WITH_SOURCE", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PSI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "PHI_MAX_WITHOUT_SOURCE", "goldvalue": 0, "abs_tol": 0}
+    ]
+  },
+  {
     "file": "transport_fixed_source_verification.py",
     "comment": "Fixed-source verification: isotropic slab inflow/absorption/outflow vs discrete-ordinates exponentials with PWLD order, 1D/2D/3D two-group infinite medium, arbitrary vs isotropic boundary, and point-source balance (CBC sweeps)",
     "outfileprefix": "transport_fixed_source_verification_cbc",
@@ -2547,6 +3207,31 @@
     "outfileprefix": "transport_fixed_source_verification_gpu",
     "num_procs": 2,
     "requires_gpu": true,
+    "args": [
+      "use_gpus=True"
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "FSV_SLAB_IN_ERR", "goldvalue": 0, "abs_tol": 1e-12},
+      {"type": "KeyValuePair", "key": "FSV_SLAB_ABS_ERR", "goldvalue": 0, "abs_tol": 5e-06},
+      {"type": "KeyValuePair", "key": "FSV_SLAB_OUT_ERR", "goldvalue": 0, "abs_tol": 5e-05},
+      {"type": "KeyValuePair", "key": "FSV_SLAB_ABS_ORDER", "goldvalue": 2.95, "abs_tol": 0.25},
+      {"type": "KeyValuePair", "key": "FSV_SLAB_OUT_ORDER", "goldvalue": 2.95, "abs_tol": 0.25},
+      {"type": "KeyValuePair", "key": "FSV_ARBITRARY_DIFF", "goldvalue": 0, "abs_tol": 1e-12},
+      {"type": "KeyValuePair", "key": "FSV_INF_MAX_ERR_1D", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "FSV_INF_MAX_ERR_2D", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "FSV_INF_MAX_ERR_3D", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "FSV_INF_MAX_ERR_2D_AGS", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "FSV_POINT_PROD_ERR", "goldvalue": 0, "abs_tol": 1e-12},
+      {"type": "KeyValuePair", "key": "FSV_POINT_BALANCE", "goldvalue": 0, "abs_tol": 1e-08}
+    ]
+  },
+  {
+    "file": "transport_fixed_source_verification.py",
+    "comment": "Fixed-source verification: isotropic slab inflow/absorption/outflow vs discrete-ordinates exponentials with PWLD order, 1D/2D/3D two-group infinite medium, arbitrary vs isotropic boundary, and point-source balance (GPU AAH sweeps, all-at-once thread pool capped at 2 threads per rank)",
+    "outfileprefix": "transport_fixed_source_verification_gpu_threads2",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "env": {"OPENSN_NUM_THREADS": 2},
     "args": [
       "use_gpus=True"
     ],
@@ -2597,6 +3282,48 @@
     "num_procs": 2,
     "args": [
       "sweep_type=\"CBC\""
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "ANISO_QUAD_DIFF", "goldvalue": 0, "abs_tol": 1e-13},
+      {"type": "KeyValuePair", "key": "ANISO_REF_BALANCE", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "ANISO_R_ERR", "goldvalue": 0, "abs_tol": 3e-06},
+      {"type": "KeyValuePair", "key": "ANISO_T_ERR", "goldvalue": 0, "abs_tol": 3e-06},
+      {"type": "KeyValuePair", "key": "ANISO_A_ERR", "goldvalue": 0, "abs_tol": 5e-06},
+      {"type": "KeyValuePair", "key": "ANISO_R_ORDER", "goldvalue": 2.8, "abs_tol": 0.3},
+      {"type": "KeyValuePair", "key": "ANISO_T_ORDER", "goldvalue": 2.8, "abs_tol": 0.3},
+      {"type": "KeyValuePair", "key": "ANISO_3D_DIFF", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "transport_anisotropic_scattering_verification.py",
+    "comment": "P3 anisotropic scattering in a slab vs an independent diamond-difference reference (Richardson-extrapolated), with PWLD order and a 3D reflecting-sides slab matching 1D (Galerkin 1D quadrature, AAH)",
+    "outfileprefix": "transport_anisotropic_scattering_verification_galerkin_aah",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"AAH\"",
+      "operator_method=\"galerkin_one\""
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "ANISO_QUAD_DIFF", "goldvalue": 0, "abs_tol": 1e-13},
+      {"type": "KeyValuePair", "key": "ANISO_REF_BALANCE", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "ANISO_R_ERR", "goldvalue": 0, "abs_tol": 3e-06},
+      {"type": "KeyValuePair", "key": "ANISO_T_ERR", "goldvalue": 0, "abs_tol": 3e-06},
+      {"type": "KeyValuePair", "key": "ANISO_A_ERR", "goldvalue": 0, "abs_tol": 5e-06},
+      {"type": "KeyValuePair", "key": "ANISO_R_ORDER", "goldvalue": 2.8, "abs_tol": 0.3},
+      {"type": "KeyValuePair", "key": "ANISO_T_ORDER", "goldvalue": 2.8, "abs_tol": 0.3},
+      {"type": "KeyValuePair", "key": "ANISO_3D_DIFF", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "transport_anisotropic_scattering_verification.py",
+    "comment": "P3 anisotropic scattering in a slab vs an independent diamond-difference reference (Richardson-extrapolated), with PWLD order and a 3D reflecting-sides slab matching 1D (Galerkin 1D quadrature, CBC)",
+    "outfileprefix": "transport_anisotropic_scattering_verification_galerkin_cbc",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "sweep_type=\"CBC\"",
+      "operator_method=\"galerkin_one\""
     ],
     "checks": [
       {"type": "KeyValuePair", "key": "ANISO_QUAD_DIFF", "goldvalue": 0, "abs_tol": 1e-13},
@@ -2752,17 +3479,23 @@
   },
   {
     "file": "iteration_tolerance_verification.py",
-    "comment": "Classic Richardson (l_abs_tol=1e-12), the pointwise across-groupset iteration (ags_tolerance=1e-12), and the l2 across-groupset iteration (ags_tolerance=1e-8, rho 0.95) in infinite media must reach their tolerances against the exact solution",
+    "comment": "Classic Richardson (l_abs_tol=1e-12), the pointwise across-groupset iteration (ags_tolerance=1e-12), the l2 across-groupset iteration (ags_tolerance=1e-8, rho 0.95), and the default residual across-groupset iteration (ags_tolerance=l_abs_tol=1e-6, rho 0.99) with GMRES, classic Richardson, and mixed inner solves in infinite media must reach their tolerances against the exact solution",
     "num_procs": 2,
     "checks": [
       {"type": "KeyValuePair", "key": "ITER_RICHARDSON_MAX_ERR", "goldvalue": 0, "abs_tol": 1e-11},
       {"type": "KeyValuePair", "key": "ITER_AGS_POINTWISE_MAX_ERR", "goldvalue": 0, "abs_tol": 1e-11},
-      {"type": "KeyValuePair", "key": "ITER_AGS_L2_ERR_OVER_TOL", "goldvalue": 0, "abs_tol": 1.0}
+      {"type": "KeyValuePair", "key": "ITER_AGS_L2_ERR_OVER_TOL", "goldvalue": 0, "abs_tol": 1.0},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_CONVERGED", "goldvalue": 1, "abs_tol": 0.5},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_ERR_OVER_BOUND", "goldvalue": 0, "abs_tol": 1.0},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_RICHARDSON_CONVERGED", "goldvalue": 1, "abs_tol": 0.5},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_RICHARDSON_ERR_OVER_BOUND", "goldvalue": 0, "abs_tol": 1.0},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_MIXED_CONVERGED", "goldvalue": 1, "abs_tol": 0.5},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_MIXED_ERR_OVER_BOUND", "goldvalue": 0, "abs_tol": 1.0}
     ]
   },
   {
     "file": "iteration_tolerance_verification.py",
-    "comment": "Classic Richardson (l_abs_tol=1e-12), the pointwise across-groupset iteration (ags_tolerance=1e-12), and the l2 across-groupset iteration (ags_tolerance=1e-8, rho 0.95) in infinite media must reach their tolerances against the exact solution (CBC sweeps)",
+    "comment": "Classic Richardson (l_abs_tol=1e-12), the pointwise across-groupset iteration (ags_tolerance=1e-12), the l2 across-groupset iteration (ags_tolerance=1e-8, rho 0.95), and the default residual across-groupset iteration (ags_tolerance=l_abs_tol=1e-6, rho 0.99) with GMRES, classic Richardson, and mixed inner solves in infinite media must reach their tolerances against the exact solution (CBC sweeps)",
     "outfileprefix": "iteration_tolerance_verification_cbc",
     "num_procs": 2,
     "args": [
@@ -2771,7 +3504,13 @@
     "checks": [
       {"type": "KeyValuePair", "key": "ITER_RICHARDSON_MAX_ERR", "goldvalue": 0, "abs_tol": 1e-11},
       {"type": "KeyValuePair", "key": "ITER_AGS_POINTWISE_MAX_ERR", "goldvalue": 0, "abs_tol": 1e-11},
-      {"type": "KeyValuePair", "key": "ITER_AGS_L2_ERR_OVER_TOL", "goldvalue": 0, "abs_tol": 1.0}
+      {"type": "KeyValuePair", "key": "ITER_AGS_L2_ERR_OVER_TOL", "goldvalue": 0, "abs_tol": 1.0},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_CONVERGED", "goldvalue": 1, "abs_tol": 0.5},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_ERR_OVER_BOUND", "goldvalue": 0, "abs_tol": 1.0},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_RICHARDSON_CONVERGED", "goldvalue": 1, "abs_tol": 0.5},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_RICHARDSON_ERR_OVER_BOUND", "goldvalue": 0, "abs_tol": 1.0},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_MIXED_CONVERGED", "goldvalue": 1, "abs_tol": 0.5},
+      {"type": "KeyValuePair", "key": "ITER_AGS_RESIDUAL_MIXED_ERR_OVER_BOUND", "goldvalue": 0, "abs_tol": 1.0}
     ]
   },
   {
@@ -2810,12 +3549,90 @@
   },
   {
     "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: default setup with two threads, repeated 2-rank AAH fixed-source solves agree bitwise in scalar flux and leakage, match the default mode to round-off, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_steady_aah_default_setup",
+    "num_procs": 2,
+    "env": {"OPENSN_NUM_THREADS": 2},
+    "weight_class": "short",
+    "args": [
+      "case=\"steady\"",
+      "sweep_type=\"AAH\""
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: default setup with two threads, repeated 2-rank CBC fixed-source solves agree bitwise in scalar flux and leakage, match the default mode to round-off, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_steady_cbc_default_setup",
+    "num_procs": 2,
+    "env": {"OPENSN_NUM_THREADS": 2},
+    "weight_class": "short",
+    "args": [
+      "case=\"steady\"",
+      "sweep_type=\"CBC\""
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: 2-rank CBC fixed-source solves with 1 and 2 sweep setup threads agree bitwise, match the default mode to round-off, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_steady_cbc_setup_threads",
+    "num_procs": 2,
+    "env": {"OPENSN_NUM_THREADS": 2},
+    "weight_class": "short",
+    "args": [
+      "case=\"steady\"",
+      "sweep_type=\"CBC\"",
+      "sweep_setup_threads=2"
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
     "comment": "deterministic_sweeps: repeated 4-rank AAH power iterations with CMFD agree bitwise in k, scalar flux and leakage, match the default mode to the k tolerance, and conserve particles",
     "outfileprefix": "deterministic_sweeps_keigen_cmfd_aah",
     "num_procs": 4,
     "args": [
       "case=\"keigen\"",
       "sweep_type=\"AAH\""
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-08},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-08},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-08},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_K_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_K_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-08}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: repeated 4-rank CBC power iterations with CMFD agree bitwise in k, scalar flux and leakage, match the default mode to the k tolerance, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_keigen_cmfd_cbc",
+    "num_procs": 4,
+    "weight_class": "short",
+    "args": [
+      "case=\"keigen\"",
+      "sweep_type=\"CBC\""
     ],
     "checks": [
       {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
@@ -2986,6 +3803,45 @@
   },
   {
     "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: repeated 2-rank GPU AAH theta=0.5 transient steps agree bitwise, match the default mode to round-off, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_transient_aah_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": [
+      "case=\"transient\"",
+      "sweep_type=\"AAH\"",
+      "use_gpus=True"
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: repeated 2-rank GPU fused AAH theta=0.5 transient steps agree bitwise, match the default mode to round-off, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_transient_aah_fused_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": [
+      "case=\"transient\"",
+      "sweep_type=\"AAH\"",
+      "use_gpus=True",
+      "fused_aao_sweep=True"
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-10},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-10}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
     "comment": "deterministic_sweeps: repeated 2-rank GPU AAH power iterations with CMFD agree bitwise, match the default mode to the k tolerance, and conserve particles",
     "outfileprefix": "deterministic_sweeps_keigen_cmfd_aah_gpu",
     "num_procs": 2,
@@ -2993,6 +3849,27 @@
     "args": [
       "case=\"keigen\"",
       "sweep_type=\"AAH\"",
+      "use_gpus=True"
+    ],
+    "checks": [
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_PHI_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_LEAKAGE_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_PHI_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-08},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_LEAKAGE_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-08},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_RELATIVE_BALANCE=", "goldvalue": 0, "abs_tol": 1e-08},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_K_REPEAT_MATCH=", "goldvalue": 1, "abs_tol": 0},
+      {"type": "KeyValuePair", "key": "DETERMINISTIC_VS_DEFAULT_K_REL_DIFF=", "goldvalue": 0, "abs_tol": 1e-08}
+    ]
+  },
+  {
+    "file": "deterministic_sweeps.py",
+    "comment": "deterministic_sweeps: repeated 2-rank GPU CBC power iterations with CMFD agree bitwise, match the default mode to the k tolerance, and conserve particles",
+    "outfileprefix": "deterministic_sweeps_keigen_cmfd_cbc_gpu",
+    "num_procs": 2,
+    "requires_gpu": true,
+    "args": [
+      "case=\"keigen\"",
+      "sweep_type=\"CBC\"",
       "use_gpus=True"
     ],
     "checks": [
@@ -3279,6 +4156,226 @@
     ]
   },
   {
+    "file": "padded_flux_layout.py",
+    "outfileprefix": "padded_flux_layout_aah",
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "comment": "Four groupsets of 1, 3, 5 and 8 groups, whose flux-moment blocks start after pad entries that align them to the SIMD width: the infinite-medium flux equals the forward-substitution solution, the balance closes, the flux equals the one-groupset flux, and restart and flux-moment files are identical across the two layouts (AAH).",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_VS_ONE_GROUPSET_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_ROUND_TRIP_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FLUX_FILE_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "padded_flux_layout.py",
+    "outfileprefix": "padded_flux_layout_cbc",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "comment": "Four groupsets of 1, 3, 5 and 8 groups, whose flux-moment blocks start after pad entries that align them to the SIMD width: the infinite-medium flux equals the forward-substitution solution, the balance closes, the flux equals the one-groupset flux, and restart and flux-moment files are identical across the two layouts (CBC).",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_VS_ONE_GROUPSET_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_ROUND_TRIP_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FLUX_FILE_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "padded_flux_layout.py",
+    "outfileprefix": "padded_flux_layout_aah_gpu",
+    "args": [
+      "sweep_type=\"AAH\"",
+      "use_gpus=True"
+    ],
+    "comment": "Four groupsets of 1, 3, 5 and 8 groups, whose flux-moment blocks start after pad entries that align them to the SIMD width: the infinite-medium flux equals the forward-substitution solution, the balance closes, the flux equals the one-groupset flux, and restart and flux-moment files are identical across the two layouts (AAH, GPU).",
+    "requires_gpu": "True",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_VS_ONE_GROUPSET_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_ROUND_TRIP_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FLUX_FILE_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "padded_flux_layout.py",
+    "outfileprefix": "padded_flux_layout_cbc_gpu",
+    "args": [
+      "sweep_type=\"CBC\"",
+      "use_gpus=True"
+    ],
+    "comment": "Four groupsets of 1, 3, 5 and 8 groups, whose flux-moment blocks start after pad entries that align them to the SIMD width: the infinite-medium flux equals the forward-substitution solution, the balance closes, the flux equals the one-groupset flux, and restart and flux-moment files are identical across the two layouts (CBC, GPU).",
+    "requires_gpu": "True",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_MAX_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_INFINITE_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_VS_ONE_GROUPSET_MAX_REL_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "PADDED_REL_BALANCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_ROUND_TRIP_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "RESTART_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FLUX_FILE_CROSS_LAYOUT_MAX_ABS_DIFF=",
+        "goldvalue": 0.0,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
     "file": "petsc_options_isolation.py",
     "comment": "PETSc options given to the WGDSA solver of one groupset do not change the WGDSA solver of another groupset or of a later problem with the same name, and options given to one CMFD acceleration do not change a later one. Infinite-medium flux and k are exact.",
     "num_procs": 2,
@@ -3331,6 +4428,44 @@
         "wordnum": 1,
         "gold": 0.0,
         "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "inactive_scattering_source.py",
+    "comment": "Omitting groups that receive but never return particles is exact in forward and adjoint mode; omitting a group that feeds simulated groups is rejected",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "FORWARD_PHI_0=",
+        "goldvalue": 2.0,
+        "abs_tol": 1.0e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FORWARD_PHI_1=",
+        "goldvalue": 1.0,
+        "abs_tol": 1.0e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "ADJOINT_PHI_0=",
+        "goldvalue": 2.0,
+        "abs_tol": 1.0e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "ADJOINT_PHI_1=",
+        "goldvalue": 1.0,
+        "abs_tol": 1.0e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "OMITTED_SOURCE_REJECTED=",
+        "goldvalue": 1,
+        "abs_tol": 0.0
       }
     ]
   },
@@ -3449,6 +4584,536 @@
         "key": "PHI_LOCAL_ORDER_RANK1_SPLIT_VIEW_IS_SNAPSHOT=",
         "goldvalue": 1,
         "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_dsa_void_gap.py",
+    "comment": "Forward WGDSA and TGDSA with a void gap (V / S = 3 cm). The flux equals the unaccelerated GMRES flux to the solver tolerances. TGDSA collapses V / S in the void: 50 sweeps (within max(2, 2%)), 60 with the bounded coefficient of dsa_void_sigma_tr = 0.",
+    "num_procs": 2,
+    "args": [
+      "mode=\"tgdsa\""
+    ],
+    "outfileprefix": "transport_2d_dsa_void_gap_tgdsa",
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "DSA_VOID_SWEEPS",
+        "goldvalue": 50,
+        "abs_tol": 2
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "DSA_VOID_REL_DIFF",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_dsa_void_gap.py",
+    "comment": "Adjoint WGDSA and TGDSA with a void gap. The adjoint response over the source square equals the forward response over the detector square (reciprocity), and the flux equals the unaccelerated adjoint flux. 55 sweeps (within max(2, 2%)), 66 with the bounded coefficient of dsa_void_sigma_tr = 0.",
+    "num_procs": 2,
+    "args": [
+      "mode=\"adjoint\""
+    ],
+    "outfileprefix": "transport_2d_dsa_void_gap_adjoint",
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "DSA_VOID_SWEEPS",
+        "goldvalue": 55,
+        "abs_tol": 2
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "DSA_VOID_REL_DIFF",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "DSA_VOID_RECIPROCITY_REL_DIFF",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "transport_2d_dsa_void_gap.py",
+    "comment": "Three backward Euler steps with WGDSA and TGDSA and a void gap, whose coefficient includes the time absorption as D0 / (1 + 3 D0 tau) with D0 = V / S. The flux equals that of the unaccelerated transient to the solver tolerances.",
+    "num_procs": 2,
+    "args": [
+      "mode=\"transient\""
+    ],
+    "outfileprefix": "transport_2d_dsa_void_gap_transient",
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "DSA_VOID_REL_DIFF",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-08
+      }
+    ]
+  },
+  {
+    "file": "balance_recorded_inflow.py",
+    "comment": "The balance table uses the recorded boundary inflow and boundary types of the solve after the boundary options change",
+    "num_procs": 2,
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "BAL_REC_SOURCE_INFLOW_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1.0e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BAL_REC_INFLOW_AFTER_CHANGE_REL_ERR=",
+        "goldvalue": 0.0,
+        "abs_tol": 1.0e-9
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "BAL_REC_CLOSURE_AFTER_CHANGE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1.0e-9
+      }
+    ]
+  },
+  {
+    "file": "flux_harmonics.py",
+    "comment": "Remap a saved axial current by harmonic label when the reader orders the harmonics differently",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "ErrorCode",
+        "error_code": 0
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "FluxHarmonicsOK=",
+        "goldvalue": 1.0,
+        "abs_tol": 0.0
+      }
+    ]
+  },
+  {
+    "file": "cbc_local_cycle_rejected.py",
+    "comment": "With allow_cycles=False, CBC rejects a cell cycle inside one rank.",
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_LOCAL_CYCLE_REJECTED=",
+        "goldvalue": 1,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "transport_dsa_reflecting_residual.py",
+    "comment": "WGDSA residual of the fluxes that CBC lags on broken cell cycles, on 2 ranks. Only the non-convex quadrilaterals have cell cycles. The square and the cube have cycles between the ranks, which CBC does not lag. Every solve is limited to 4 iterations.",
+    "outfileprefix": "transport_dsa_reflecting_residual_cycles_cbc",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "case_set=\"cycles\"",
+      "sweep_type=\"CBC\""
+    ],
+    "checks": [
+      {
+        "type": "FloatCompare",
+        "key": "DSA_REFLECTING_RESIDUAL_MAX_REL_ERR",
+        "wordnum": 1,
+        "gold": 0.0,
+        "abs_tol": 5e-05
+      }
+    ]
+  },
+  {
+    "file": "cbc_distributed_cycle_rejected.py",
+    "comment": "With allow_cycles=False, every rank rejects a cell cycle that crosses the two ranks. Each local cell graph is acyclic.",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_GLOBAL_CYCLE_REJECTED_RANKS=",
+        "goldvalue": 2,
+        "abs_tol": 0
+      }
+    ]
+  },
+  {
+    "file": "cbc_distributed_cycle_rejected.py",
+    "comment": "The two quadratures have matching face orientations on rank zero. Only the finer quadrature has a cycle on ranks one and two.",
+    "num_procs": 3,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_GLOBAL_CYCLE_REJECTED_RANKS=",
+        "goldvalue": 3,
+        "abs_tol": 0
+      }
+    ],
+    "outfileprefix": "cbc_cycle_outside_rank_zero"
+  },
+  {
+    "file": "cbc_acyclic_modes.py",
+    "comment": "AAH, CBC with allow_cycles=False and CBC with allow_cycles=True agree in scalar flux and balance on a hex and a tet mesh. Both meshes have acyclic cell graphs and cyclic rank graphs. The limits are 10 and 5 times the sum of the solver tolerance 1e-11 and the final lagged angular flux change (at most 1e-11).",
+    "num_procs": 4,
+    "weight_class": "short",
+    "args": [
+      "-v 1"
+    ],
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_ACYCLIC_HEX_MAX_CLOSURE=",
+        "goldvalue": 0.0,
+        "abs_tol": 2e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_ACYCLIC_HEX_MAX_DIFFERENCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_ACYCLIC_TET_MAX_CLOSURE=",
+        "goldvalue": 0.0,
+        "abs_tol": 2e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_ACYCLIC_TET_MAX_DIFFERENCE=",
+        "goldvalue": 0.0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "StrCompare",
+        "key": "CBC acyclic modes agree"
+      }
+    ]
+  },
+  {
+    "file": "cbc_no_lag_equilibrium.py",
+    "comment": "Check group flux, particle balance and zero lagged unknowns on an acyclic sweep graph.",
+    "outfileprefix": "cbc_no_lag_equilibrium",
+    "args": ["-v 1"],
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {"type": "IntCompareCheck", "key": "WGS groups [0-47] unknowns", "wordnum": 13, "gold": 0},
+      {"type": "IntCompareCheck", "key": "WGS groups [48-48] unknowns", "wordnum": 13, "gold": 0},
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "cbc_no_lag_equilibrium.py",
+    "comment": "Check group flux, particle balance and zero lagged unknowns with split MPI messages.",
+    "outfileprefix": "cbc_fragment_equilibrium",
+    "args": [
+      "allow_cycles=True",
+      "max_mpi_outstanding_sends=1"
+    ],
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {"type": "IntCompareCheck", "key": "WGS groups [0-47] unknowns", "wordnum": 13, "gold": 0},
+      {"type": "IntCompareCheck", "key": "WGS groups [48-48] unknowns", "wordnum": 13, "gold": 0},
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "cbc_no_lag_equilibrium.py",
+    "comment": "Check group flux, particle balance and zero lagged unknowns with reflecting boundaries and a send limit.",
+    "outfileprefix": "cbc_reflecting_admission",
+    "args": [
+      "reflecting=True",
+      "max_mpi_outstanding_sends=1"
+    ],
+    "num_procs": 4,
+    "weight_class": "short",
+    "checks": [
+      {"type": "IntCompareCheck", "key": "WGS groups [0-47] unknowns", "wordnum": 13, "gold": 0},
+      {"type": "IntCompareCheck", "key": "WGS groups [48-48] unknowns", "wordnum": 13, "gold": 0},
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      }
+    ]
+  },
+  {
+    "file": "cbc_host_cycle_exact.py",
+    "comment": "Check constant and affine flux and particle balance on a cyclic mesh.",
+    "outfileprefix": "cbc_host_cycle_exact_1",
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EXACT_ERROR_0",
+        "goldvalue": 0,
+        "abs_tol": 5e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EXACT_ERROR_1",
+        "goldvalue": 0,
+        "abs_tol": 5e-09
+      }
+    ]
+  },
+  {
+    "file": "cbc_host_cycle_exact.py",
+    "comment": "Check exact affine flux and particle balance with CBC BiCGStab on two ranks.",
+    "outfileprefix": "cbc_host_cycle_bicgstab",
+    "args": ["bicgstab=True"],
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {"type": "KeyValuePair", "key": "CBC_EXACT_ERROR_1", "goldvalue": 0, "abs_tol": 5e-9}
+    ]
+  },
+  {
+    "file": "cbc_host_cycle_exact.py",
+    "comment": "Check constant and affine flux and particle balance on a cyclic mesh.",
+    "outfileprefix": "cbc_host_cycle_exact_2",
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EXACT_ERROR_0",
+        "goldvalue": 0,
+        "abs_tol": 5e-09
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EXACT_ERROR_1",
+        "goldvalue": 0,
+        "abs_tol": 5e-09
+      }
+    ]
+  },
+  {
+    "file": "cbc_host_cycle_exact.py",
+    "comment": "Two groupsets on a cyclic mesh, solved again after SetXSMap rebuilds the sweeps, give the exact affine flux.",
+    "outfileprefix": "cbc_host_cycle_rebuild",
+    "num_procs": 4,
+    "weight_class": "short",
+    "args": [
+      "multi=True"
+    ],
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EXACT_ERROR_1",
+        "goldvalue": 0,
+        "abs_tol": 5e-09
+      }
+    ]
+  },
+  {
+    "file": "cbc_host_cycle_exact.py",
+    "comment": "Check convergence and particle balance with near-zero lagged flux.",
+    "outfileprefix": "cbc_host_cycle_near_zero",
+    "num_procs": 2,
+    "weight_class": "short",
+    "args": [
+      "near_zero=True"
+    ],
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "CBC_EXACT_ERROR_1",
+        "goldvalue": 0,
+        "abs_tol": 5e-09
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_mixed_cell_equilibrium.py",
+    "comment": "Nodal absorber equilibrium and particle balance on a mixed 3D mesh.",
+    "outfileprefix": "transport_3d_mixed_cell_equilibrium_aah_1",
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_mixed_cell_equilibrium.py",
+    "comment": "Nodal absorber equilibrium and particle balance on a mixed 3D mesh.",
+    "outfileprefix": "transport_3d_mixed_cell_equilibrium_aah_2",
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_mixed_cell_equilibrium.py",
+    "comment": "Nodal absorber equilibrium and particle balance on a mixed 3D mesh.",
+    "outfileprefix": "transport_3d_mixed_cell_equilibrium_cbc_1",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "num_procs": 1,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_mixed_cell_equilibrium.py",
+    "comment": "Nodal absorber equilibrium and particle balance on a mixed 3D mesh.",
+    "outfileprefix": "transport_3d_mixed_cell_equilibrium_cbc_2",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "num_procs": 2,
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_mixed_cell_equilibrium.py",
+    "comment": "Nodal absorber equilibrium and particle balance on a mixed 3D mesh, with two threads on each rank. AAH builds its sweep orderings and the mass-weighted source with them.",
+    "outfileprefix": "transport_3d_mixed_cell_equilibrium_aah_2_threads2",
+    "args": [
+      "sweep_type=\"AAH\""
+    ],
+    "num_procs": 2,
+    "env": {"OPENSN_NUM_THREADS": 2},
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-11
+      }
+    ]
+  },
+  {
+    "file": "transport_3d_mixed_cell_equilibrium.py",
+    "comment": "Nodal absorber equilibrium and particle balance on a mixed 3D mesh, with two threads on each rank. CBC builds its sweep orderings with them.",
+    "outfileprefix": "transport_3d_mixed_cell_equilibrium_cbc_2_threads2",
+    "args": [
+      "sweep_type=\"CBC\""
+    ],
+    "num_procs": 2,
+    "env": {"OPENSN_NUM_THREADS": 2},
+    "weight_class": "short",
+    "checks": [
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_ERROR=",
+        "goldvalue": 0,
+        "abs_tol": 1e-10
+      },
+      {
+        "type": "KeyValuePair",
+        "key": "MIXED_CELL_EQUILIBRIUM_BALANCE=",
+        "goldvalue": 0,
+        "abs_tol": 1e-11
       }
     ]
   }

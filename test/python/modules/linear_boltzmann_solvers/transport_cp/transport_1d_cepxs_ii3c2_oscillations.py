@@ -51,15 +51,14 @@ SAMPLE_DEPTH_2_FRACTION = 0.20
 
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.math import AngularFluxFunction, Vector3
-    from pyopensn.fieldfunc import FieldFunctionInterpolationPoint, FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.xs import MultiGroupXS
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.math import AngularFluxFunction, Vector3
+from pyopensn.fieldfunc import FieldFunctionInterpolationPoint, FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
 
 
 def make_beam_bc(quadrature):
@@ -127,9 +126,11 @@ def sample_field(problem, ff_name, xs_name, slab_thickness_cm, rho_g_cm3, num_ce
         z = (k + 0.5) * dz
         ff_point.SetPointOfInterest(Vector3(0.0, 0.0, z))
         ff_point.Execute()
+        # GetPointValue is collective: every rank calls it.
+        value = ff_point.GetPointValue()
         if rank == 0:
             depth_cm.append(z)
-            raw.append(ff_point.GetPointValue())
+            raw.append(value)
 
     if rank != 0:
         return None
@@ -150,8 +151,10 @@ def sample_scalar_flux_spectrum(problem, slab_thickness_cm, sample_depth_cm):
         ff_point.AddFieldFunction(ff)
         ff_point.SetPointOfInterest(Vector3(0.0, 0.0, z))
         ff_point.Execute()
+        # GetPointValue is collective: every rank calls it.
+        value = ff_point.GetPointValue()
         if rank == 0:
-            values.append(ff_point.GetPointValue())
+            values.append(value)
 
     if rank != 0:
         return None

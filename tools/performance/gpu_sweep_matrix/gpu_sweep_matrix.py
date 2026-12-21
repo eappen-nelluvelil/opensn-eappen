@@ -41,13 +41,12 @@ def MPIBarrier():
     MPI.COMM_WORLD.Barrier()
 
 
-if "opensn_console" not in globals():
-    from pyopensn.mesh import (OrthogonalMeshGenerator, FromFileMeshGenerator,
-                               ExtruderMeshGenerator)
-    from pyopensn.xs import MultiGroupXS
-    from pyopensn.source import VolumetricSource
-    from pyopensn.aquad import GLCProductQuadrature2DXY, GLCProductQuadrature3DXYZ
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.mesh import (OrthogonalMeshGenerator, FromFileMeshGenerator,
+                           ExtruderMeshGenerator)
+from pyopensn.xs import MultiGroupXS
+from pyopensn.source import VolumetricSource
+from pyopensn.aquad import GLCProductQuadrature2DXY, GLCProductQuadrature3DXYZ
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
 
 
 def get_option(name, default):
@@ -150,7 +149,7 @@ if __name__ == "__main__":
                     "l_abs_tol": 1.0e-18}],
         xs_map=[{"block_ids": [0], "xs": xs}],
         volumetric_sources=[VolumetricSource(block_ids=[0], group_strength=[1.0] * num_groups)],
-        options={"verbose_inner_iterations": True, "max_ags_iterations": 1},
+        options={"verbose_inner_iterations": True},
         sweep_type=sweep_type,
         use_gpus=True,
     )
@@ -164,7 +163,7 @@ if __name__ == "__main__":
               f"angle_agg={angle_agg} sweep_type={sweep_type} fused={fused} sweeps={sweeps}")
 
     problem = DiscreteOrdinatesProblem(**problem_params)
-    solver = SteadyStateSourceSolver(problem=problem)
+    solver = SteadyStateSourceSolver(problem=problem, max_ags_iterations=1)
     solver.Initialize()
     solver.Execute()
 

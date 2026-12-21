@@ -177,6 +177,16 @@ ExpectEntryRefused(const std::string& keyword, const std::string& line, const st
 
 } // namespace
 
+TEST(XSFileTest, RejectsMissingTotalEvenWithAbsorption)
+{
+  const auto path = MakeTempPath("opensn_missing_total", ".xs");
+  std::ofstream(path)
+    << "NUM_GROUPS 1\nNUM_MOMENTS 1\n"
+    << "SIGMA_A_BEGIN\n0 0.25\nSIGMA_A_END\n"
+    << "TRANSFER_MOMENTS_BEGIN\nM_GFROM_GTO_VAL 0 0 0 0.5\nTRANSFER_MOMENTS_END\n";
+  EXPECT_THROW(LoadAndRemove(path.string()), std::logic_error);
+}
+
 TEST(XSFileTest, ReadMinimalFile)
 {
   const std::string fname = MakeTempXSFile();
@@ -833,4 +843,211 @@ TEST(XSFileTest, ReadsSubnormalValues)
   ASSERT_EQ(xs->production_matrix_.size(), 3U);
   EXPECT_EQ(xs->production_matrix_[0][0], 1.0);
   EXPECT_EQ(xs->production_matrix_[1][0], 3e-315);
+}
+
+TEST(XSFileTest, SimpleOneGroupRejectsInvalidInputs)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const double value : {nan, inf, -inf, -0.4})
+  {
+    EXPECT_THROW(MultiGroupXS::CreateSimpleOneGroup(value, 0.0), std::invalid_argument);
+    EXPECT_THROW(MultiGroupXS::CreateSimpleOneGroup(1.0, value), std::invalid_argument);
+  }
+  for (const double value : {nan, inf, -inf})
+    EXPECT_THROW(MultiGroupXS::CreateSimpleOneGroup(1.0, 0.0, value), std::invalid_argument);
+  EXPECT_NO_THROW(MultiGroupXS::CreateSimpleOneGroup(0.0, 0.0));
+  EXPECT_NO_THROW(MultiGroupXS::CreateSimpleOneGroup(1.0, 1.0, 2.0));
+  const auto multiplying = MultiGroupXS::CreateSimpleOneGroup(0.7, 1.15);
+  EXPECT_DOUBLE_EQ(multiplying.GetSigmaAbsorption().at(0), 0.7 * (1.0 - 1.15));
+}
+
+TEST(XSFileTest, RejectsMissingDelayedSpectrum)
+{
+  const std::string delayed =
+    "NUM_PRECURSORS 1\n"
+    "SIGMA_F_BEGIN\n0 0.125\n1 0.25\nSIGMA_F_END\n"
+    "NU_PROMPT_BEGIN\n0 2.375\n1 2.5\nNU_PROMPT_END\n"
+    "NU_DELAYED_BEGIN\n0 0.015625\n1 0.015625\nNU_DELAYED_END\n"
+    "CHI_PROMPT_BEGIN\n0 0.875\n1 0.125\nCHI_PROMPT_END\n"
+    "PRECURSOR_DECAY_CONSTANTS_BEGIN\n0 0.5\nPRECURSOR_DECAY_CONSTANTS_END\n"
+    "PRECURSOR_FRACTIONAL_YIELDS_BEGIN\n0 1\nPRECURSOR_FRACTIONAL_YIELDS_END\n";
+  EXPECT_THROW(LoadAndRemove(MakeTempXSFile({}, delayed)), std::logic_error);
+}
+
+TEST(XSFileTest, ExportPreservesVoidAndResponseData)
+{
+  const auto path = MakeTempPath("opensn_export", ".cxs").string();
+  auto empty = MultiGroupXS::CreateSimpleOneGroup(1.0, 0.25);
+  empty.Scale(0.0);
+  empty.ExportToOpenSnXSFile(path);
+  const auto vacuum = LoadAndRemove(path);
+  EXPECT_EQ(vacuum.GetSigmaTotal(), std::vector<double>{0.0});
+  EXPECT_EQ(vacuum.GetSigmaAbsorption(), std::vector<double>{0.0});
+
+  const auto multiplying = MultiGroupXS::CreateSimpleOneGroup(1.0, 1.125);
+  multiplying.ExportToOpenSnXSFile(path);
+  EXPECT_EQ(LoadAndRemove(path).GetSigmaAbsorption(), multiplying.GetSigmaAbsorption());
+
+  const auto xs = LoadAndRemove(
+    MakeTempXSFile({2.0e7, 0.12345678901234567, 0.0},
+                   "INV_VELOCITY_BEGIN\n0 3.141592653589793e-9\n1 4.3e-6\nINV_VELOCITY_END\n"
+                   "ENERGY_DEPOSITION_BEGIN\n0 0\n1 -0.125\nENERGY_DEPOSITION_END\n"));
+  xs.ExportToOpenSnXSFile(path);
+  const auto copy = LoadAndRemove(path);
+  ASSERT_TRUE(copy.HasEnergyGroupBounds());
+  for (unsigned int g = 0; g < xs.GetNumGroups(); ++g)
+    EXPECT_EQ(copy.GetEnergyGroupBounds(g), xs.GetEnergyGroupBounds(g));
+  EXPECT_EQ(copy.GetInverseVelocity(), xs.GetInverseVelocity());
+  EXPECT_EQ(copy.GetEnergyDeposition(), xs.GetEnergyDeposition());
+}
+
+TEST(XSFileTest, ExportPreservesFissionSpectra)
+{
+  const auto path = MakeTempPath("opensn_fission", ".cxs").string();
+  const auto prompt = LoadAndRemove(MakeTempThreeGroupXSFile(ThreeGroupFission()));
+  prompt.ExportToOpenSnXSFile(path);
+  const auto copy = LoadAndRemove(path);
+  EXPECT_EQ(copy.GetChi(), prompt.GetChi());
+  EXPECT_EQ(copy.GetProductionMatrix(), prompt.GetProductionMatrix());
+
+  const auto make_delayed = [](const std::string& spectrum, const std::string& fission)
+  {
+    return LoadAndRemove(MakeTempXSFile(
+      {},
+      "NUM_PRECURSORS 1\n"
+      "SIGMA_F_BEGIN\n" +
+        fission +
+        "SIGMA_F_END\n"
+        "NU_PROMPT_BEGIN\n0 2.375\n1 2.5\nNU_PROMPT_END\n"
+        "NU_DELAYED_BEGIN\n0 0.015625\n1 0.015625\nNU_DELAYED_END\n"
+        "CHI_PROMPT_BEGIN\n" +
+        spectrum +
+        "CHI_PROMPT_END\n"
+        "CHI_DELAYED_BEGIN\nG_PRECURSOR_VAL 0 0 0.25\nG_PRECURSOR_VAL 1 0 0.75\nCHI_DELAYED_END\n"
+        "PRECURSOR_DECAY_CONSTANTS_BEGIN\n0 0.5\nPRECURSOR_DECAY_CONSTANTS_END\n"
+        "PRECURSOR_FRACTIONAL_YIELDS_BEGIN\n0 1\nPRECURSOR_FRACTIONAL_YIELDS_END\n"));
+  };
+  auto xs = make_delayed("0 0.875\n1 0.125\n", "0 0.125\n1 0.25\n");
+  xs.SetAdjointMode(true);
+  xs.ExportToOpenSnXSFile(path, 0.5);
+  const auto scaled = LoadAndRemove(path);
+  ASSERT_EQ(scaled.GetPrecursors().size(), 1);
+  EXPECT_EQ(scaled.GetPrecursors()[0].emission_spectrum, (std::vector<double>{0.25, 0.75}));
+  EXPECT_EQ(scaled.GetPrecursors()[0].decay_constant, 0.5);
+  for (unsigned int g = 0; g < 2; ++g)
+  {
+    EXPECT_EQ(scaled.GetNuPromptSigmaF()[g], 0.5 * xs.GetNuPromptSigmaF()[g]);
+    EXPECT_EQ(scaled.GetNuDelayedSigmaF()[g], 0.5 * xs.GetNuDelayedSigmaF()[g]);
+    for (unsigned int gp = 0; gp < 2; ++gp)
+      EXPECT_EQ(scaled.GetProductionMatrix()[g][gp], 0.5 * xs.GetProductionMatrix(false)[g][gp]);
+  }
+  xs.ExportToOpenSnXSFile(path, 0.0);
+  EXPECT_FALSE(LoadAndRemove(path).IsFissionable());
+
+  auto a = std::make_shared<MultiGroupXS>(std::move(xs));
+  auto b = std::make_shared<MultiGroupXS>(make_delayed("0 0.125\n1 0.875\n", "0 0.25\n1 0.125\n"));
+  const auto mixture = MultiGroupXS::Combine({{a, 0.5}, {b, 0.5}});
+  EXPECT_THROW(mixture.ExportToOpenSnXSFile(path), std::logic_error);
+  EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST(XSFileTest, RejectsConflictingVelocitySections)
+{
+  const std::string velocity = "VELOCITY_BEGIN\n0 1.0\n1 2.0\n2 4.0\nVELOCITY_END\n";
+  const std::string inv_velocity = "INV_VELOCITY_BEGIN\n0 1.0\n1 1.0\n2 1.0\nINV_VELOCITY_END\n";
+  EXPECT_THROW(ReadAndRemove(MakeTempThreeGroupXSFile(velocity + inv_velocity)), std::logic_error);
+  EXPECT_THROW(ReadAndRemove(MakeTempThreeGroupXSFile(inv_velocity + velocity)), std::logic_error);
+  EXPECT_THROW(ReadAndRemove(MakeTempThreeGroupXSFile(velocity + velocity)), std::logic_error);
+  const auto xs = ReadAndRemove(MakeTempThreeGroupXSFile(velocity));
+  EXPECT_EQ(xs->inv_velocity_, (std::vector<double>{1.0, 0.5, 0.25}));
+}
+
+TEST(XSFileTest, RejectedScalingPreservesCrossSections)
+{
+  auto xs = MultiGroupXS::CreateSimpleOneGroup(2.2, 0.3);
+  xs.Scale(0.7);
+  const auto sigma_before = xs.GetSigmaTotal();
+  const auto infinity = std::numeric_limits<double>::infinity();
+  const auto nan = std::numeric_limits<double>::quiet_NaN();
+  for (const auto factor : {nan, infinity, -0.5})
+  {
+    EXPECT_THROW(xs.Scale(factor), std::invalid_argument);
+    EXPECT_EQ(xs.GetSigmaTotal(), sigma_before);
+    EXPECT_DOUBLE_EQ(xs.GetScaleFactor(), 0.7);
+  }
+  xs.Scale(0.0);
+  EXPECT_DOUBLE_EQ(xs.GetSigmaTotal().at(0), 0.0);
+  xs.Scale(0.17);
+  EXPECT_DOUBLE_EQ(xs.GetSigmaTotal().at(0), 0.17 * 2.2);
+}
+
+TEST(MultiGroupXSTest, CombinePreservesMissingFissionSpectrum)
+{
+  const std::string fission = "SIGMA_F_BEGIN\n0 0.25\n1 0.5\nSIGMA_F_END\n";
+  const auto make_xs = [&](const std::string& production)
+  {
+    return std::make_shared<MultiGroupXS>(LoadAndRemove(MakeTempXSFile({}, fission + production)));
+  };
+  const auto spectrum = make_xs("NU_BEGIN\n0 2\n1 2\nNU_END\n"
+                                "CHI_BEGIN\n0 0.75\n1 0.25\nCHI_END\n");
+  // The two incident groups emit different spectra, so there is no single chi.
+  const auto matrix = make_xs("PRODUCTION_MATRIX_BEGIN\n"
+                              "GPRIME_G_VAL 0 0 0.375\nGPRIME_G_VAL 0 1 0.25\n"
+                              "GPRIME_G_VAL 1 0 0.125\nGPRIME_G_VAL 1 1 0.75\n"
+                              "PRODUCTION_MATRIX_END\n");
+  ASSERT_TRUE(matrix->GetChi().empty());
+  EXPECT_TRUE(MultiGroupXS::Combine({{matrix, 1.0}}).GetChi().empty());
+  EXPECT_EQ(MultiGroupXS::Combine({{spectrum, 1.0}, {matrix, 0.0}}).GetChi(), spectrum->GetChi());
+
+  const std::vector<std::vector<double>> expected = {{0.375, 0.375}, {0.125, 0.625}};
+  for (const auto& combined : {MultiGroupXS::Combine({{spectrum, 0.25}, {matrix, 0.75}}),
+                               MultiGroupXS::Combine({{matrix, 0.75}, {spectrum, 0.25}})})
+  {
+    EXPECT_TRUE(combined.GetChi().empty());
+    EXPECT_EQ(combined.GetByName("chi"), nullptr);
+    EXPECT_EQ(combined.GetProductionMatrix(false), expected);
+  }
+}
+
+TEST(XSFileTest, CombineWithNegligibleFissileDensity)
+{
+  const auto other = std::make_shared<MultiGroupXS>(LoadAndRemove(MakeTempThreeGroupXSFile("")));
+  const auto fissile =
+    std::make_shared<MultiGroupXS>(LoadAndRemove(MakeTempThreeGroupXSFile(ThreeGroupFission())));
+  ASSERT_TRUE(fissile->IsFissionable());
+  for (const double density : {0.0, 1.0e-15})
+  {
+    const auto combined = MultiGroupXS::Combine({{other, 1.0}, {fissile, density}});
+    EXPECT_FALSE(combined.IsFissionable());
+    EXPECT_TRUE(combined.GetSigmaFission().empty());
+    EXPECT_TRUE(combined.GetProductionMatrix(false).empty());
+    EXPECT_DOUBLE_EQ(combined.GetSigmaTotal()[0], 1.0 + density);
+  }
+  const auto active = MultiGroupXS::Combine({{other, 1.0}, {fissile, 0.25}});
+  ASSERT_TRUE(active.IsFissionable());
+  EXPECT_DOUBLE_EQ(active.GetSigmaFission()[0], 0.25 * fissile->GetSigmaFission()[0]);
+}
+
+TEST(XSFileTest, CombineRejectsNullComponentsAndNonFiniteWeights)
+{
+  const auto xs = std::make_shared<MultiGroupXS>(MultiGroupXS::CreateSimpleOneGroup(1.0, 0.0));
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  EXPECT_THROW(MultiGroupXS::Combine({{nullptr, 1.0}}), std::invalid_argument);
+  for (const double weight : {nan, inf, -inf})
+    EXPECT_THROW(MultiGroupXS::Combine({{xs, 1.0}, {xs, weight}}), std::invalid_argument);
+  EXPECT_DOUBLE_EQ(MultiGroupXS::Combine({{xs, 2.0}}).GetSigmaTotal()[0], 2.0);
+}
+
+TEST(XSFileTest, CombineChecksInverseVelocityRegardlessOfOrder)
+{
+  const auto untimed = std::make_shared<MultiGroupXS>(MultiGroupXS::CreateSimpleOneGroup(1.0, 0.0));
+  const auto timed =
+    std::make_shared<MultiGroupXS>(MultiGroupXS::CreateSimpleOneGroup(2.0, 0.0, 3.0));
+  EXPECT_THROW(MultiGroupXS::Combine({{untimed, 0.5}, {timed, 0.5}}), std::logic_error);
+  EXPECT_THROW(MultiGroupXS::Combine({{timed, 0.5}, {untimed, 0.5}}), std::logic_error);
+  EXPECT_TRUE(MultiGroupXS::Combine({{untimed, 1.0}}).GetInverseVelocity().empty());
+  EXPECT_EQ(MultiGroupXS::Combine({{timed, 0.25}, {timed, 0.75}}).GetInverseVelocity(),
+            timed->GetInverseVelocity());
 }

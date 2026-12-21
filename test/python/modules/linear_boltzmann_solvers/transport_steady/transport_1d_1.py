@@ -4,7 +4,11 @@
 """
 1D PWLD transport test with vacuum and incident-isotropic boundary conditions
 Test: Max-value=0.49903 and 7.18243e-4
+The option sweep_type selects "AAH" (default) or "CBC".
 """
+
+# The PWLD slab regression maxima are 0.49903 and 7.18243e-4. The CPU entries use absolute limits
+# of 1e-5 and 1e-8, which allow for rounding and iteration error at the scale of each maximum.
 
 import math
 import os
@@ -15,16 +19,15 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLProductQuadrature1DSlab
-    from pyopensn.fieldfunc import FieldFunctionInterpolationLine, FieldFunctionInterpolationVolume
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.math import Vector3
-    from pyopensn.mesh import OrthogonalMeshGenerator
-    from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
-    from pyopensn.source import VolumetricSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLProductQuadrature1DSlab
+from pyopensn.fieldfunc import FieldFunctionInterpolationLine, FieldFunctionInterpolationVolume
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.math import Vector3
+from pyopensn.mesh import OrthogonalMeshGenerator
+from pyopensn.solver import DiscreteOrdinatesProblem, SteadyStateSourceSolver
+from pyopensn.source import VolumetricSource
+from pyopensn.xs import MultiGroupXS
 
 if __name__ == "__main__":
     # Check number of processors
@@ -73,7 +76,7 @@ if __name__ == "__main__":
                 "groups_from_to": (0, 62),
                 "angular_quadrature": pquad,
                 "inner_linear_method": "petsc_gmres",
-                "l_abs_tol": 1.0e-6,
+                "l_abs_tol": 1.0e-9,
                 "l_max_its": 300,
                 "gmres_restart_interval": 100,
             },
@@ -81,7 +84,7 @@ if __name__ == "__main__":
                 "groups_from_to": (63, num_groups - 1),
                 "angular_quadrature": pquad,
                 "inner_linear_method": "petsc_gmres",
-                "l_abs_tol": 1.0e-6,
+                "l_abs_tol": 1.0e-9,
                 "l_max_its": 300,
                 "gmres_restart_interval": 100,
             },
@@ -91,9 +94,9 @@ if __name__ == "__main__":
         boundary_conditions=[
             {"name": "zmin", "type": "isotropic", "group_strength": bsrc},
         ],
-        options={"max_ags_iterations": 1},
+        sweep_type=globals().get("sweep_type", "AAH"),
     )
-    ss_solver = SteadyStateSourceSolver(problem=phys)
+    ss_solver = SteadyStateSourceSolver(problem=phys, max_ags_iterations=1)
     ss_solver.Initialize()
     ss_solver.Execute()
 

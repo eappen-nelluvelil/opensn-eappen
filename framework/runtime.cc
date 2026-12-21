@@ -6,11 +6,13 @@
 #include "framework/math/math.h"
 #include "framework/utils/memory.h"
 #include "framework/utils/timer.h"
-#include "config.h"
 #include "caliper/cali.h"
 #include "hdf5.h"
+#include <charconv>
 #include <cstdlib>
 #include <iostream>
+#include <string_view>
+#include <system_error>
 
 namespace opensn
 {
@@ -22,19 +24,7 @@ ResolveOpenSnNumThreads()
 {
   // OpenSn reads this once during runtime initialization before any internal
   // worker threads are created.
-  const char* env_value = std::getenv("OPENSN_NUM_THREADS"); // NOLINT(concurrency-mt-unsafe)
-  if (env_value == nullptr)
-    return 1;
-
-  try
-  {
-    const auto parsed_value = std::stoul(env_value);
-    return parsed_value > 0 ? static_cast<unsigned int>(parsed_value) : 1U;
-  }
-  catch (const std::exception&)
-  {
-    return 1;
-  }
+  return ParseOpenSnNumThreads(std::getenv("OPENSN_NUM_THREADS")); // NOLINT(concurrency-mt-unsafe)
 }
 
 } // namespace
@@ -80,6 +70,20 @@ SanitizeMemHighwatermarkOption(const cali::ConfigManager& mgr, std::string confi
 
 } // namespace
 
+unsigned int
+ParseOpenSnNumThreads(const char* value)
+{
+  if (value == nullptr)
+    return 1;
+
+  const std::string_view text(value);
+  unsigned int num_threads = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), num_threads);
+  if (error != std::errc() or end != text.data() + text.size() or num_threads == 0)
+    return 1;
+  return num_threads;
+}
+
 int
 Initialize()
 {
@@ -121,12 +125,6 @@ Finalize()
     if (const auto peak_bytes = GetPeakMemoryUsageBytes())
       cali_set_global_uint_byname("opensn.memory.highwatermark_bytes", *peak_bytes);
   }
-}
-
-std::string
-GetVersionStr()
-{
-  return PROJECT_VERSION;
 }
 
 } // namespace opensn

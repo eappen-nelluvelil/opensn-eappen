@@ -32,7 +32,11 @@ GetScatteringOrder(py::kwargs& params)
   std::string method_str = "standard";
   if (params.contains("operator_method"))
     method_str = py::str(params["operator_method"]).cast<std::string>();
-  if (op_cons_type_map.at(method_str) == OperatorConstructionMethod::GALERKIN_ONE)
+  const auto method = op_cons_type_map.find(method_str);
+  if (method == op_cons_type_map.end())
+    throw std::invalid_argument("Unknown operator_method '" + method_str +
+                                "'. Valid options are standard, galerkin_one, and galerkin_three.");
+  if (method->second == OperatorConstructionMethod::GALERKIN_ONE)
     return pop_cast(params, "scattering_order", py::int_(0)).cast<unsigned int>();
   else
     return pop_cast(params, "scattering_order").cast<unsigned int>();
@@ -629,7 +633,9 @@ WrapSLDFEsqQuadrature(py::module& aquad)
     Parameters
     ----------
     level: int
-        Number of subdivisions of the inscribed cube.
+        Refinement level, from 0 to 100. The inscribed cube gives 24 spherical quadrilaterals, four
+        on each face. The level divides each of them into (level + 1)^2 quadrilaterals with four
+        directions each, so the quadrature has 96 (level + 1)^2 directions.
     scattering_order: int
         Maximum scattering order supported by the angular quadrature.
         Optional when ``operator_method='galerkin_one'``, in which case the scattering order
@@ -652,7 +658,8 @@ WrapSLDFEsqQuadrature(py::module& aquad)
     ref_dir: pyopensn.math.Vector3
         Reference direction :math:`\vec{r}`.
     cone_size: float
-        Cone size (in radians) :math:`\theta`.
+        Cone size (in radians) :math:`\theta`. It must be in :math:`[0, \pi]`, or in
+        :math:`[0, \pi/2]` when ``dir_as_plane_normal`` is true.
     dir_as_plane_normal: bool, default=False
         If true, interpret SQ-splitting as when :math:`|\omega \cdot \vec{r}| < \sin(\theta)`.
         Otherwise, SQs will be split if :math:`\omega \cdot \vec{r} > \cos(\theta)`.
@@ -665,7 +672,8 @@ WrapSLDFEsqQuadrature(py::module& aquad)
     "PrintQuadratureToFile",
     &SLDFEsqQuadrature3DXYZ::PrintQuadratureToFile,
     R"(
-    Prints the quadrature to file.
+    Prints the quadrature to file. Only rank 0 writes the files, and the other ranks return without
+    waiting for them.
 
     Parameters
     ----------
@@ -707,7 +715,8 @@ WrapSLDFEsqQuadrature(py::module& aquad)
     Parameters
     ----------
     level: int
-        Number of subdivisions of the inscribed cube.
+        Refinement level, from 0 to 100, as for :py:class:`pyopensn.aquad.SLDFEsqQuadrature3DXYZ`.
+        The 2D quadrature keeps half of its directions, 48 (level + 1)^2.
     scattering_order: int
         Maximum scattering order supported by the angular quadrature.
         Optional when ``operator_method='galerkin_one'``, in which case the scattering order
@@ -730,7 +739,8 @@ WrapSLDFEsqQuadrature(py::module& aquad)
     ref_dir: pyopensn.math.Vector3
         Reference direction :math:`\vec{r}`.
     cone_size: float
-        Cone size (in radians) :math:`\theta`.
+        Cone size (in radians) :math:`\theta`. It must be in :math:`[0, \pi]`, or in
+        :math:`[0, \pi/2]` when ``dir_as_plane_normal`` is true.
     dir_as_plane_normal: bool, default=False
         If true, interpret SQ-splitting as when :math:`|\omega \cdot \vec{r}| < \sin(\theta)`.
         Otherwise, SQs will be split if :math:`\omega \cdot \vec{r} > \cos(\theta)`.
@@ -743,7 +753,8 @@ WrapSLDFEsqQuadrature(py::module& aquad)
     "PrintQuadratureToFile",
     &SLDFEsqQuadrature2DXY::PrintQuadratureToFile,
     R"(
-    Prints the quadrature to file.
+    Prints the quadrature to file. Only rank 0 writes the files, and the other ranks return without
+    waiting for them.
 
     Parameters
     ----------

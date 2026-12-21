@@ -3,6 +3,7 @@
 #include "framework/parameters/input_parameters.h"
 #include "framework/logging/log.h"
 #include "framework/runtime.h"
+#include "framework/materials/multi_group_xs/multi_group_xs.h"
 #include "framework/data_types/parallel_vector/ghosted_parallel_stl_vector.h"
 #include "framework/data_types/parallel_vector/parallel_stl_vector.h"
 #include "framework/math/spatial_discretization/finite_element/finite_element_data.h"
@@ -16,6 +17,7 @@
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/smm_acceleration.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/solvers/pi_keigen_solver.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/iterative_methods/iteration_logging.h"
+#include <cmath>
 #include <sstream>
 
 namespace opensn
@@ -24,6 +26,7 @@ InputParameters
 SMMAcceleration::GetInputParameters()
 {
   auto params = DiscreteOrdinatesKEigenAcceleration::GetInputParameters();
+  AddDiffusionIterationParameters(params);
 
   params.AddOptionalParameter("sdm", "pwlc", "The spatial discretization method");
 
@@ -38,12 +41,16 @@ std::shared_ptr<SMMAcceleration>
 SMMAcceleration::Create(const ParameterBlock& params)
 {
   log.Log0Warning() << "SMM acceleration is experimental. USE WITH CAUTION!" << std::endl;
-  return CreateObject<SMMAcceleration>("lbs::SMMAcceleration", params);
+  return CreateObject<SMMAcceleration>("SMMAcceleration", params);
 }
 
 SMMAcceleration::SMMAcceleration(const InputParameters& params)
   : DiscreteOrdinatesKEigenAcceleration(params),
     sdm_(params.GetParamValue<std::string>("sdm")),
+    l_abs_tol_(params.GetParamValue<double>("l_abs_tol")),
+    max_iters_(params.GetParamValue<unsigned int>("max_iters")),
+    pi_max_its_(params.GetParamValue<int>("pi_max_its")),
+    pi_k_tol_(params.GetParamValue<double>("pi_k_tol")),
     psi_new_local_(do_problem_.GetPsiNewLocal()),
     dimension_(0)
 {
@@ -53,7 +60,7 @@ void
 SMMAcceleration::CheckRequirements(std::vector<std::string>& errors) const
 {
   RequireSingleGroupset(errors);
-  RequireMultipleAAHSweeps(errors);
+  RequireMultipleSweeps(errors);
   if (do_problem_.GetScatteringOrder() != 0)
     errors.emplace_back(GetName() + " is only supported with P0 scattering.");
   if (not do_problem_.SaveAngularFluxEnabled())
@@ -66,6 +73,27 @@ SMMAcceleration::CheckRequirements(std::vector<std::string>& errors) const
       errors.emplace_back(GetName() + ": boundary " + std::to_string(bid) +
                           " is isotropic or arbitrary; only vacuum and reflecting boundaries are "
                           "supported.");
+  // The low-order source correction divides the second-moment closure by the transport cross
+  // section, so it is not defined in a void group. A zero cross section is rejected even when the
+  // void threshold is zero.
+  const double sigma_tr_min = do_problem_.GetOptions().dsa_void_sigma_tr;
+  for (const auto& [block_id, xs] : do_problem_.GetBlockID2XSMap())
+  {
+    const auto& sigma_tr = xs->GetSigmaTransport(do_problem_.GetOptions().adjoint);
+    for (auto g = front_gs_.first_group; g <= front_gs_.last_group; ++g)
+    {
+      const double abs_sigma_tr = std::fabs(sigma_tr.at(g));
+      if (abs_sigma_tr == 0.0 or abs_sigma_tr < sigma_tr_min)
+      {
+        std::ostringstream message;
+        message << GetName() << ": the material of block " << block_id << " is void in group " << g
+                << ", which SMM does not support. Its transport cross section, " << sigma_tr.at(g)
+                << ", is zero or below the option dsa_void_sigma_tr = " << sigma_tr_min << ".";
+        errors.emplace_back(message.str());
+        break;
+      }
+    }
+  }
 }
 
 void
@@ -105,10 +133,7 @@ SMMAcceleration::Initialize()
   const auto bcs = TranslateBCs(do_problem_.GetSweepBoundaries(), DSABoundaryClosure::MARSHAK);
 
   // Create the diffusion materials
-  const auto xs_map = PackGroupsetXS(do_problem_.GetBlockID2XSMap(),
-                                     front_gs_.first_group,
-                                     front_gs_.last_group,
-                                     do_problem_.GetOptions().adjoint);
+  const auto xs_map = PackGroupsetXS(do_problem_, front_gs_.first_group, front_gs_.last_group);
 
   // Create the appropriate solver
   log.Log() << "Creating diffusion solver";
@@ -158,8 +183,6 @@ SMMAcceleration::Initialize()
 void
 SMMAcceleration::PreExecute()
 {
-  const auto phi_old = std::as_const(phi_old_local_).Data();
-  phi_ell_.assign(phi_old.begin(), phi_old.end());
 }
 
 void
@@ -252,11 +275,6 @@ SMMAcceleration::PostPowerIteration()
 
   LBSVecOps::GSScopedCopyPrimarySTLvectors(
     do_problem_, front_gs_, phi_new_local_.ConstBlocks(), phi_old_local_.Blocks());
-  LBSVecOps::GSScopedCopyPrimarySTLvectors(
-    do_problem_,
-    front_gs_,
-    phi_new_local_.ConstBlocks(),
-    GroupsetBlockedSpan<double>(phi_ell_, do_problem_.GetFluxMomentLayout()));
 
   return lambda;
 }
@@ -389,10 +407,10 @@ SMMAcceleration::AssembleDiffusionBCs() const
     const auto& cell_mapping = pwld.GetCellMapping(*cell);
     const auto& fe_values = unit_cell_matrices[cell->local_id];
 
-    // Loop over faces
-    int f = 0;
-    for (const auto& face : cell->faces)
+    // Reflecting faces have no Robin contribution but still occupy a face index.
+    for (size_t f = 0; f < cell->faces.size(); ++f)
     {
+      const auto& face = cell->faces[f];
       if (not face.has_neighbor)
       {
         BoundaryCondition bc;
@@ -432,7 +450,6 @@ SMMAcceleration::AssembleDiffusionBCs() const
           } // for face node fi
         } // if Robin boundary
       } // if boundary face
-      ++f;
     } // for face
   } // for cell
 
@@ -441,7 +458,7 @@ SMMAcceleration::AssembleDiffusionBCs() const
 }
 
 void
-SMMAcceleration::ComputeClosures(const std::vector<std::vector<double>>& psi)
+SMMAcceleration::ComputeClosures(const PsiLocalStorage& psi)
 {
   const auto& grid = do_problem_.GetGrid();
   const auto& pwld = do_problem_.GetSpatialDiscretization();
@@ -455,7 +472,6 @@ SMMAcceleration::ComputeClosures(const std::vector<std::vector<double>>& psi)
   int gs = 0;
   for (const auto& groupset : do_problem_.GetGroupsets())
   {
-    const auto& psi_uk_man = groupset.psi_uk_man_;
     const auto& quad = groupset.quadrature;
     const auto num_gs_dirs = quad->GetNumAngles();
 
@@ -485,8 +501,11 @@ SMMAcceleration::ComputeClosures(const std::vector<std::vector<double>>& psi)
             const auto& omega = quad->GetOmega(d);
             const auto& wt = quad->GetWeight(d);
 
-            const auto psi_dof = pwld.MapDOFLocal(*cell, i, psi_uk_man, d, gsg);
-            const auto coeff = wt * psi[gs][psi_dof];
+            const auto coeff = wt * psi.Get(cell->local_id,
+                                            static_cast<std::uint32_t>(d),
+                                            gs,
+                                            gsg,
+                                            static_cast<std::uint32_t>(i));
 
             for (size_t k = 0; k < dimension_; ++k)
             {
@@ -532,8 +551,12 @@ SMMAcceleration::ComputeClosures(const std::vector<std::vector<double>>& psi)
                 const auto& omega = quad->GetOmega(d);
                 const auto mu = std::fabs(omega.Dot(face.normal));
 
-                const auto psi_dof = pwld.MapDOFLocal(*cell, i, psi_uk_man, d, gsg);
-                beta[g] += wt * (mu - bfac) * psi[gs][psi_dof];
+                beta[g] += wt * (mu - bfac) *
+                           psi.Get(cell->local_id,
+                                   static_cast<std::uint32_t>(d),
+                                   gs,
+                                   gsg,
+                                   static_cast<std::uint32_t>(i));
               } // for direction n
             } // for groupset group gsg
           } // for face node fi
@@ -571,10 +594,10 @@ SMMAcceleration::ComputeSourceCorrection() const
     diff_sd.GetNumLocalDOFs(diff_uk_man), diff_sd.GetNumGlobalDOFs(diff_uk_man), mpi_comm);
 
   // Build the source
+  std::vector<short> nbr_nodes;
   for (const auto& cell : grid->GetLocalCells())
   {
     const auto& cell_mapping = pwld.GetCellMapping(*cell);
-    const auto nodes = cell_mapping.GetNodeLocations();
     const auto num_cell_nodes = cell_mapping.GetNumNodes();
     const auto num_cell_faces = cell->faces.size();
 
@@ -634,8 +657,10 @@ SMMAcceleration::ComputeSourceCorrection() const
       if (face.has_neighbor)
       {
         const auto& nbr_cell = grid->GetGlobalCell(face.neighbor_id);
-        const auto& nbr_cell_mapping = pwld.GetCellMapping(nbr_cell);
-        const auto& nbr_nodes = nbr_cell_mapping.GetNodeLocations();
+        // Both PWL mappings use the cell vertex order. Match by the shared mesh vertex
+        // once per face so a nearby distinct vertex cannot receive the tensor contribution.
+        nbr_nodes.clear();
+        grid->FindAssociatedCellVertices(face, nbr_nodes);
 
         for (unsigned int gsg = 0; gsg < num_gs_groups; ++gsg)
         {
@@ -661,7 +686,7 @@ SMMAcceleration::ComputeSourceCorrection() const
               // direction opposite the face normal), and the p(+) indicates
               // the neighbor cell.
               const auto jm = cell_mapping.MapFaceNode(f, fj);
-              const auto jp = MapAssociatedFaceNode(nodes[jm], nbr_nodes);
+              const auto jp = nbr_nodes[fj];
 
               // Get the SM tensor DoFs
               const auto jmmap = pwld.MapDOFLocal(*cell, jm, tensor_uk_man_, g, 0);
@@ -694,8 +719,9 @@ SMMAcceleration::ComputeSourceCorrection() const
           // is no jump in the basis functions across a face. The loop over
           // cell nodes j is used because the gradient of all basis functions
           // on the current cell are non-zero on the face.
-          // This term is given by:
-          // 0.5 Tj^- (bi^+ - bi^-) grad bj^- dot n / sig_tr
+          // The current is -D grad(phi) - div(T) / sigma_tr. Moving its
+          // tensor term to the right gives the contribution from this side
+          // 0.5 (bi^- - bi^+) n dot div(T^-) / sigma_tr^-
 
           if (sdm_ == "pwld")
           {
@@ -703,7 +729,7 @@ SMMAcceleration::ComputeSourceCorrection() const
             {
               // Get the current and neighbor cell node indices
               const auto im = cell_mapping.MapFaceNode(f, fi);
-              const auto ip = MapAssociatedFaceNode(nodes[im], nbr_nodes);
+              const auto ip = nbr_nodes[fi];
 
               // Get the corresponding current and neighbor cell DoFs
               const auto immap = diff_sd.MapDOF(*cell, im, diff_uk_man, 0, gsg);
@@ -727,8 +753,8 @@ SMMAcceleration::ComputeSourceCorrection() const
               } // for node j
 
               val *= 0.5 / sig_tr;
-              output.SetValue(immap, -val, VecOpType::ADD_VALUE);
-              output.SetValue(ipmap, val, VecOpType::ADD_VALUE);
+              output.SetValue(immap, val, VecOpType::ADD_VALUE);
+              output.SetValue(ipmap, -val, VecOpType::ADD_VALUE);
 
             } // for face node fi
           }
@@ -887,18 +913,6 @@ SMMAcceleration::AssembleDiffusionRHS(const std::vector<double>& q0) const
 
   rhs.Assemble();
   return rhs.MakeLocalVector();
-}
-
-int
-SMMAcceleration::MapAssociatedFaceNode(const Vector3& node,
-                                       const std::vector<Vector3>& nbr_nodes,
-                                       const double epsilon)
-{
-  for (int j = 0; j < nbr_nodes.size(); ++j)
-    if ((node - nbr_nodes[j]).NormSquare() < epsilon)
-      return j;
-
-  throw std::logic_error("Associated neighbor node not found.");
 }
 
 } // namespace opensn

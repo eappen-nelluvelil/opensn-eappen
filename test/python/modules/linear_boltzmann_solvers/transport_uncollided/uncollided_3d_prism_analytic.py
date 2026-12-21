@@ -19,24 +19,23 @@ from mpi4py import MPI
 size = MPI.COMM_WORLD.size
 rank = MPI.COMM_WORLD.rank
 
-if "opensn_console" not in globals():
-    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
-    from pyopensn.aquad import GLCProductQuadrature3DXYZ
-    from pyopensn.logvol import RPPLogicalVolume
-    from pyopensn.fieldfunc import (
-        FieldFunctionInterpolationPoint,
-        FieldFunctionInterpolationVolume,
-    )
-    from pyopensn.math import Vector3
-    from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator
-    from pyopensn.solver import (
-        DiscreteOrdinatesProblem,
-        SteadyStateSourceSolver,
-        UncollidedProblem,
-        UncollidedSolver,
-    )
-    from pyopensn.source import PointSource
-    from pyopensn.xs import MultiGroupXS
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../../")))
+from pyopensn.aquad import GLCProductQuadrature3DXYZ
+from pyopensn.logvol import RPPLogicalVolume
+from pyopensn.fieldfunc import (
+    FieldFunctionInterpolationPoint,
+    FieldFunctionInterpolationVolume,
+)
+from pyopensn.math import Vector3
+from pyopensn.mesh import ExtruderMeshGenerator, FromFileMeshGenerator
+from pyopensn.solver import (
+    DiscreteOrdinatesProblem,
+    SteadyStateSourceSolver,
+    UncollidedProblem,
+    UncollidedSolver,
+)
+from pyopensn.source import PointSource
+from pyopensn.xs import MultiGroupXS
 
 sys.path.append(os.path.dirname(__file__))
 uncollided_utils = importlib.import_module("uncollided_unstructured_utils")
@@ -48,6 +47,10 @@ uncollided_3d = uncollided_utils.uncollided_3d
 uncollided_escape_3d_box = uncollided_utils.uncollided_escape_3d_box
 volume_integral = uncollided_utils.volume_integral
 volume_minimum = uncollided_utils.volume_minimum
+
+# Optional argument: the ray tracer of the uncollided problem.
+if "ray_tracer" not in globals():
+    ray_tracer = "cell_walk"
 
 
 if __name__ == "__main__":
@@ -115,6 +118,7 @@ if __name__ == "__main__":
         point_sources=[point_source],
         near_source=[near_source_region],
         scattering_order=1,
+        ray_tracer=ray_tracer,
     )
     uncollided_solver = UncollidedSolver(problem=uncollided, file_name=file_name)
     uncollided_solver.Initialize()

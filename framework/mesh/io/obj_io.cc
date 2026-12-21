@@ -41,6 +41,17 @@ ConvertToInt(const std::string& str, const std::string_view file_name, int line_
   }
 }
 
+/// Converts a one-based OBJ vertex index to a zero-based vertex ID.
+uint64_t
+ConvertToVertexID(const std::string& str, const std::string_view file_name, int line_no)
+{
+  const int index = ConvertToInt(str, file_name, line_no);
+  if (index < 1)
+    throw std::runtime_error(std::string(file_name) + ":" + std::to_string(line_no) +
+                             ": OBJ vertex index " + str + " must be positive.");
+  return static_cast<uint64_t>(index) - 1;
+}
+
 double
 ConvertToDouble(const std::string& str, const std::string_view file_name, int line_no)
 {
@@ -62,7 +73,7 @@ ConvertToDouble(const std::string& str, const std::string_view file_name, int li
 std::shared_ptr<UnpartitionedMesh>
 MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
 {
-  const std::string fname = "MeshIO::ReadFromWavefrontOBJ";
+  const std::string fname = "OBJ mesh reader";
 
   // Opening the file
   std::ifstream file;
@@ -110,7 +121,8 @@ MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
     }
     else if (first_word == "usemtl")
     {
-      log.Log0Verbose1() << "New material at cell count: " << block_data.back().cells.size();
+      log.Log0Verbose1() << "New material at cell count: "
+                         << (block_data.empty() ? 0 : block_data.back().cells.size());
 
       if (not material_id.has_value())
         material_id = 0;
@@ -139,6 +151,9 @@ MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
     {
       // Keyword "f" for face
       auto number_of_verts = parts.size() - 1;
+      if (number_of_verts < 3)
+        throw std::runtime_error(options.file_name + ":" + std::to_string(line_no) +
+                                 ": OBJ face requires at least three vertices.");
 
       CellType sub_type = CellType::POLYGON;
       if (number_of_verts == 3)
@@ -154,8 +169,7 @@ MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
       {
         // Extract the vertex ID
         auto vert_word = ExtractFirstPart(parts[k]);
-        auto num_value = ConvertToInt(vert_word, options.file_name, line_no);
-        cell->vertex_ids.push_back(num_value - 1);
+        cell->vertex_ids.push_back(ConvertToVertexID(vert_word, options.file_name, line_no));
       }
 
       // Build faces
@@ -186,11 +200,11 @@ MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
       std::pair<uint64_t, uint64_t> edge;
       for (int k = 1; k <= 2; ++k)
       {
-        auto vertex_id = ConvertToInt(parts[k], options.file_name, line_no);
+        const auto vertex_id = ConvertToVertexID(parts[k], options.file_name, line_no);
         if (k == 1)
-          edge.first = vertex_id - 1;
+          edge.first = vertex_id;
         if (k == 2)
-          edge.second = vertex_id - 1;
+          edge.second = vertex_id;
       } // for k
 
       if (block_data.empty())
@@ -213,6 +227,16 @@ MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
         OpenSnLogicalErrorIf(
           vid >= file_vertices.size(),
           "Cell vertex id " + std::to_string(vid) +
+            " not in list of vertices read (size=" + std::to_string(file_vertices.size()) + ").");
+      }
+
+  for (const auto& block : block_data)
+    for (const auto& edge : block.edges)
+      for (const auto vid : {edge.first, edge.second})
+      {
+        OpenSnLogicalErrorIf(
+          vid >= file_vertices.size(),
+          "Edge vertex id " + std::to_string(vid) +
             " not in list of vertices read (size=" + std::to_string(file_vertices.size()) + ").");
       }
 
@@ -273,22 +297,29 @@ MeshIO::FromOBJ(const UnpartitionedMesh::Options& options)
         bndry_vertex_id_set.insert(edge.second);
       }
 
-    // Find a match for each boundary vertex and
-    // place it in the map
     for (auto bvid : bndry_vertex_id_set)
     {
-      const auto& bndry_vertex = file_vertices[bvid];
+      // A line can reuse a face vertex. Never overwrite its topological mapping.
+      if (cell_vertex_id_set.count(bvid) != 0)
+        continue;
 
+      // Exporters may instead duplicate the boundary vertices. Prefer the nearest
+      // cell vertex within the existing tolerance, even on a finely spaced mesh.
+      const auto& bndry_vertex = file_vertices[bvid];
+      double best_distance_squared = 1.0e-12;
       bool match_found = false;
       for (size_t cvid = 0; cvid < cell_vertices.size(); ++cvid)
       {
         const auto& cell_vertex = cell_vertices[cvid];
 
-        if ((bndry_vertex - cell_vertex).NormSquare() < 1.0e-12)
+        const double distance_squared = (bndry_vertex - cell_vertex).NormSquare();
+        if (distance_squared < best_distance_squared)
         {
+          best_distance_squared = distance_squared;
           vertex_map[bvid] = cvid;
           match_found = true;
-          break;
+          if (distance_squared == 0.0)
+            break;
         }
       } // for cvid
       if (not match_found)

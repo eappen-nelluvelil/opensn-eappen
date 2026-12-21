@@ -13,16 +13,9 @@
 namespace opensn
 {
 
-namespace
-{
-
-/**
- * Returns true when two (upper, lower) group energy bounds agree to a relative tolerance.
- * Import formats store energies with different precision, so bitwise equality could
- * reject identical group structures.
- */
 bool
-EnergyGroupBoundsMatch(const std::pair<double, double>& a, const std::pair<double, double>& b)
+MultiGroupXS::EnergyGroupBoundsMatch(const std::pair<double, double>& a,
+                                     const std::pair<double, double>& b)
 {
   constexpr double rtol = 1.0e-5;
   const auto close = [](const double x, const double y)
@@ -30,11 +23,16 @@ EnergyGroupBoundsMatch(const std::pair<double, double>& a, const std::pair<doubl
   return close(a.first, b.first) and close(a.second, b.second);
 }
 
-} // namespace
-
 MultiGroupXS
 MultiGroupXS::CreateSimpleOneGroup(double sigma_t, double c, double velocity)
 {
+  OpenSnInvalidArgumentIf(
+    not std::isfinite(sigma_t) or sigma_t < 0.0,
+    "One-group total cross section (sigma_t) must be finite and non-negative.");
+  OpenSnInvalidArgumentIf(not std::isfinite(c) or c < 0.0,
+                          "One-group scattering ratio (c) must be finite and non-negative.");
+  OpenSnInvalidArgumentIf(not std::isfinite(velocity), "One-group velocity must be finite.");
+
   MultiGroupXS mgxs;
 
   mgxs.num_groups_ = 1;
@@ -71,6 +69,9 @@ MultiGroupXS::Combine(
   {
     // Get the cross section
     auto xs = combo.first;
+    OpenSnInvalidArgumentIf(not xs, "All cross sections being combined must be non-null.");
+    OpenSnInvalidArgumentIf(not std::isfinite(combo.second),
+                            "All cross-section density weights must be finite.");
     xsecs.push_back(xs);
 
     // Increment densities
@@ -195,7 +196,8 @@ MultiGroupXS::Combine(
     const double density = combinations[x].second;
 
     // Fraction of fissile density
-    const auto ff_i = xs->IsFissionable() ? density / Nf_total : 0.0;
+    const bool include_fission = mgxs.is_fissionable_ and xs->IsFissionable();
+    const auto ff_i = include_fission ? density / Nf_total : 0.0;
 
     // Combine cross sections
     const auto& sig_t = xs->GetSigmaTotal();
@@ -207,6 +209,11 @@ MultiGroupXS::Combine(
     const auto& nu_d_sig_f = xs->GetNuDelayedSigmaF();
     const auto& F = xs->GetProductionMatrix(false);
     const auto custom_xs_names = xs->GetCustomXSNames();
+
+    // A production matrix need not admit a single spectrum. If any contributing
+    // fissile component lacks chi, a partial sum is not a spectrum of the mixture.
+    if (include_fission and density != 0.0 and chi.empty())
+      mgxs.chi_.clear();
 
     // Here, raw cross sections are scaled by densities and spectra by
     // fractional densities. The latter is done to preserve a unit spectra.
@@ -232,10 +239,10 @@ MultiGroupXS::Combine(
         mgxs.stopping_power_[g] += density * xsecs[x]->GetStoppingPower()[g];
       }
 
-      if (xs->IsFissionable())
+      if (include_fission)
       {
         mgxs.sigma_f_[g] += density * sig_f[g];
-        if (not chi.empty())
+        if (not mgxs.chi_.empty() and not chi.empty())
           mgxs.chi_[g] += ff_i * chi[g];
         mgxs.nu_sigma_f_[g] += density * nu_sig_f[g];
         for (unsigned int gp = 0; gp < mgxs.num_groups_; ++gp)
@@ -257,7 +264,7 @@ MultiGroupXS::Combine(
     // precursor yields must be scaled based on the fraction of the total density of materials
     // with precursors they make up.
 
-    if (mgxs.is_fissionable_ and xs->IsFissionable() and not xs->GetPrecursors().empty())
+    if (include_fission and not xs->GetPrecursors().empty())
     {
       const auto& precursors = xs->GetPrecursors();
       for (unsigned int j = 0; j < precursors.size(); ++j)
@@ -273,12 +280,12 @@ MultiGroupXS::Combine(
     }
 
     // Set inverse velocity data
-    if (x == 0 and not xs->GetInverseVelocity().empty())
-      mgxs.inv_velocity_ = xs->GetInverseVelocity();
-    if (not mgxs.inv_velocity_.empty())
-      OpenSnLogicalErrorIf(
-        xs->GetInverseVelocity() != mgxs.inv_velocity_,
-        "All cross sections being combined must have the same group-wise velocities.");
+    const auto& inverse_velocity = xs->GetInverseVelocity();
+    if (x == 0)
+      mgxs.inv_velocity_ = inverse_velocity;
+    OpenSnLogicalErrorIf(
+      inverse_velocity != mgxs.inv_velocity_,
+      "All cross sections being combined must have the same group-wise velocities.");
 
     // Combine transfer matrices
 
@@ -433,8 +440,10 @@ MultiGroupXS::GetStoppingPowerGroupRanges() const
     if (g >= stopping_power_.size())
       break;
 
-    const unsigned int g_begin = g;
-    while (g < stopping_power_.size() and std::abs(stopping_power_[g]) > STOPPING_POWER_TOLERANCE)
+    const unsigned int g_begin = g++;
+    while (g < stopping_power_.size() and
+           std::abs(stopping_power_[g]) > STOPPING_POWER_TOLERANCE and
+           (particle_types_.empty() or particle_types_[g] == particle_types_[g_begin]))
       ++g;
     ranges.emplace_back(g_begin, g);
   }
@@ -590,6 +599,8 @@ MultiGroupXS::ComputeDiffusionParameters()
   if (diffusion_initialized_)
     return;
 
+  unsigned int num_limited_groups = 0;
+
   // Initialize diffusion data
   sigma_tr_.resize(num_groups_, 0.0);
   diffusion_coeff_.resize(num_groups_, 1.0);
@@ -627,14 +638,12 @@ MultiGroupXS::ComputeDiffusionParameters()
     }
     sigma_tr = sigma_t_[g] - sigma_1;
 
-    // Cap the diffusion coefficient for when the transport cross section is near zero
+    // Compute the diffusion coefficient. It is limited in void groups.
     if (std::fabs(sigma_tr) < TRANSPORT_XS_TOLERANCE)
     {
-      log.Log(level) << "Transport cross section near zero for group " << g << " (" << mode
-                     << "sigma_tr = " << sigma_tr << ", sigma_tr_min = " << TRANSPORT_XS_TOLERANCE
-                     << "). Setting the " << mode << "diffusion coefficient to "
-                     << MAX_DIFFUSION_COEFFICIENT << " for this group.";
       diffusion = MAX_DIFFUSION_COEFFICIENT;
+      if (not adjoint)
+        ++num_limited_groups;
     }
     else
       diffusion = 1.0 / 3.0 / sigma_tr;
@@ -666,12 +675,20 @@ MultiGroupXS::ComputeDiffusionParameters()
     sigma_r_[g] = std::max(0.0, sigma_t_[g] - sigma_s_gtog_[g]);
   } // for g
 
+  if (num_limited_groups > 0)
+    log.Log0Verbose1() << "Transport cross section below " << TRANSPORT_XS_TOLERANCE
+                       << " (void) in " << num_limited_groups << " of " << num_groups_ << " groups";
+
   diffusion_initialized_ = true;
 }
 
 void
 MultiGroupXS::Scale(const double factor)
 {
+  OpenSnInvalidArgumentIf(not std::isfinite(factor) or factor < 0.0,
+                          "Cross-section scale factor must be finite and non-negative.");
+  // The data changes from here on, so the revision changes first.
+  ++revision_;
   InitializeBaseXS();
   scaling_factor_ = factor;
 
@@ -732,8 +749,10 @@ MultiGroupXS::ReplaceContents(MultiGroupXS&& other)
 {
   const bool adjoint = adjoint_;
   const bool transposes_initialized = transposes_initialized_;
+  const auto revision = revision_;
   *this = std::move(other);
   adjoint_ = adjoint;
+  revision_ = revision + 1;
   if (transposes_initialized)
     TransposeTransferAndProduction();
 }

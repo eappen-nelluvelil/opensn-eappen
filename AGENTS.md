@@ -158,8 +158,13 @@ Direct console run:
 build/python/opensn -i path/to/input.py
 ```
 
-The console and `pyopensn` module are separate modes; do not import `pyopensn`
-inside the console. Exercise module-visible changes in module mode:
+The console and the `pyopensn` module are separate programs that bind the same
+classes and functions in the same `pyopensn` submodules. The console compiles
+the bindings in and provides `pyopensn` as a built-in module. It never loads the
+Python module. Inputs import from `pyopensn` in both. The console still defines
+`opensn_console` and the old unimported names, and warns when an input uses
+them. Do not use them in new inputs. Exercise module-visible changes in module
+mode too:
 
 ```sh
 export PYTHONPATH="$PWD/build${PYTHONPATH:+:$PYTHONPATH}"
@@ -202,7 +207,9 @@ third-party false positive, and scope the suppression narrowly.
   communicators derived from it inherit that handler, so an unchecked call
   continues after an error. Do not change error handlers. The console sets
   `mpi4py.rc.errors = "default"` so that mpi4py does not set them either.
-- The console (`python/main.cc`) starts up in this order:
+- The console starts up in this order, in `RunConsole`
+  (`python/lib/run_console.cc`), which `opensn` and applications built on the
+  console call from `main`:
   1. It starts the Python interpreter.
   2. `CheckMPI4Py` imports mpi4py, with `rc.initialize`, `rc.finalize`, and
      `rc.errors` set, and the `MPI4PY_RC_*` variables that would override them
@@ -232,9 +239,16 @@ third-party false positive, and scope the suppression narrowly.
 - The module (`pyopensn`) leaves MPI to mpi4py. mpi4py initializes MPI when it
   is imported. `PyEnv` checks mpi4py, selects the GPU, and initializes PETSc
   when `pyopensn` is imported. At exit, Python destroys its objects, then
-  `PyEnv` finalizes PETSc, then mpi4py finalizes MPI.
+  `PyEnv` finalizes PETSc, then mpi4py finalizes MPI. A Jupyter kernel that
+  shuts down exits the same way.
+- An input finalizes nothing itself, in either mode. `StopRunIfInputFinalizesMPI`
+  (`python/lib/startup.h`) makes `MPI_Finalize` report an error and abort
+  every rank until the program calls `AllowMPIFinalize`, just before it
+  finalizes MPI. An input that calls `MPI.Finalize()` stops at the call,
+  instead of crashing when its objects are destroyed after MPI.
 - An uncaught Python exception aborts every rank in both modes. The console
-  catches it while it runs the input. The module installs a `sys.excepthook`
+  catches it while it runs the input. A C++ exception that escapes the
+  program run by `RunConsole` also aborts every rank. The module installs a `sys.excepthook`
   that prints the traceback and, with more than one rank, aborts. Without the
   abort, the other ranks would wait for the failed rank in a collective.
 - `SystemExit`, which `sys.exit()` raises, differs. The console reports it like
@@ -325,7 +339,7 @@ collective participation merely to produce diagnostics.
 - Send all terminal output through `opensn::log` (`framework/logging/log.h`).
   Do not write to `std::cout`, `std::cerr`, or `printf` directly.
   Python inputs can use `Log`, `LogWarning`, and `LogError` (in
-  `pyopensn.context`, or without an import in the console).
+  `pyopensn.context`).
 - The logger starts every line with the rank and the elapsed program time
   (`[0]  00:01:23.4  `). Do not add a timestamp to a message. Only the run
   banner, the end-of-run summary, the command-line help, errors in the
@@ -493,6 +507,22 @@ same build and decomposition then give identical bits. `deterministic_sweeps`
 does not make a count reproducible across compilers, libraries, or rank counts,
 because those change the round-off in the convergence norms. It is also too slow
 for routine tests.
+
+A total that adds up the iterations of a Krylov inner solve varies more than
+this allowance. An example is the sweeps of power iteration with a GMRES
+within-group solve. Each inner solve can stop one iteration earlier or later,
+and the PETSc version, BLAS, and reduction order decide which. Over many outer
+iterations these shifts add up to several percent. Check the outer count
+instead, such as power iterations, AGS iterations, or time steps. An outer count
+varies more as well when the outer iteration converges slowly, because a small
+change in the error then moves the stopping iteration by several steps. Keep
+checks of total sweeps for Richardson iterations and other iterations with fixed
+work per step. Before adding a count check, run the defect or a deliberate
+perturbation and confirm that its count falls well outside the allowance. If a
+correct and a defective solve take too similar counts for that, check
+convergence and the answer instead. When the count itself is the claim, solve
+both variants in the same run and compare their counts, so that differences
+between software stacks mostly cancel.
 
 Print stable, unique metrics from one rank. Prefer numeric `KeyValuePair` or
 `FloatCompare` checks for physical quantities, errors, norms, balances, rates,

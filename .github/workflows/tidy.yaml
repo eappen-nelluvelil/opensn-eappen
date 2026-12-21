@@ -1,14 +1,20 @@
-name: clang-tidy
+name: Static Analysis (clang-tidy)
 
+# Pull requests and pushes to main start this workflow. The CI machine also starts a nightly run
+# from cron with `gh workflow run`, not with GitHub's scheduler.
 on:
-  schedule:
-    - cron: "0 0 * * *"
   push:
     branches: [main]
   workflow_dispatch:
   pull_request:
     branches:
       - main
+
+concurrency:
+  # A new push to a pull request cancels the run for its previous revision. Other events get a group
+  # of their own, so that runs on main are never cancelled or held back.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   tidy:

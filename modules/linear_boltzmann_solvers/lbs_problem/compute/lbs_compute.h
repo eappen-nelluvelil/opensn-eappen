@@ -35,6 +35,9 @@ double ComputeFissionProduction(const LBSProblem& lbs_problem,
 /// ComputeFissionProduction of a whole flux-moment vector `phi` in the problem's layout.
 double ComputeFissionProduction(const LBSProblem& lbs_problem, std::span<const double> phi);
 
+/// Global particle inventory, the integral of sum_g phi_g / v_g, of a scalar flux. Collective.
+double ComputeParticleInventory(const LBSProblem& lbs_problem, std::span<const double> phi);
+
 /**
  * Fission production of each fissionable local cell divided by the sum of these productions over
  * all ranks, in local cell order. The sources of all ranks sum to one in every coordinate system.
@@ -48,6 +51,15 @@ ComputeNormalizedCellFissionSources(const LBSProblem& lbs_problem,
 /// ComputeNormalizedCellFissionSources of a whole flux-moment vector `phi` in the problem's layout.
 std::vector<double> ComputeNormalizedCellFissionSources(const LBSProblem& lbs_problem,
                                                         std::span<const double> phi);
+
+/**
+ * Fraction of the cell fission productions whose sign is the less common one: the smaller of the
+ * positive and the negative sums divided by the sum of magnitudes, over all ranks. The fundamental
+ * k-eigenvalue mode has one sign everywhere, so a value well above zero means a higher mode. Zero
+ * when no cell has fission production. Collective.
+ */
+double ComputeMinoritySignFissionFraction(const LBSProblem& lbs_problem,
+                                          const GroupsetBlockedSpan<const double>& phi);
 
 /**
  * Root-mean-square over all fissionable cells of the relative change from previous to current,

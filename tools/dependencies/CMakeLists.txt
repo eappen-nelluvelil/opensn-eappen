@@ -25,7 +25,7 @@ set(ENV_SCRIPT "${OPENSN_ENV_DIR}/set_opensn_env.sh")
 
 find_package(MPI REQUIRED)
 find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
-find_package(mpicpp-lite 3.1.0 QUIET)
+find_package(mpicpp-lite 3.1.4 QUIET)
 
 option(ENABLE_BOOST   "Install Boost"   ON)
 option(ENABLE_PETSC   "Install PETSc"   ON)
@@ -41,6 +41,22 @@ endif()
 set(INSTALLED_DEP_COUNT 0)
 set(ALL_DEP_TARGETS)
 
+# Caliper and VTK use MPI, so, like PETSc, they are built with the MPI compiler wrappers. Some
+# wrappers add libraries and paths that libmpi needs and that FindMPI does not report. Linking an
+# executable without them fails, for example with Cray MPICH, whose libmpi needs Cray's libpmi2.
+set(MPI_COMPILER_ARGS)
+if(MPI_C_COMPILER AND MPI_CXX_COMPILER)
+  set(MPI_COMPILER_ARGS -DCMAKE_C_COMPILER=${MPI_C_COMPILER} -DCMAKE_CXX_COMPILER=${MPI_CXX_COMPILER})
+endif()
+
+# A make that builds this project in parallel puts its jobserver file descriptors in MAKEFLAGS, but
+# it keeps the descriptors open only for commands it recognizes as sub-makes. ExternalProject runs
+# logged steps through a CMake script, which is not one. A make in a step that does not set -j
+# itself still reads MAKEFLAGS, and when the named descriptors belong to other files in that process
+# it stops with "read jobs pipe: Bad file descriptor". Install steps therefore run without
+# MAKEFLAGS.
+set(NO_JOBSERVER ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS)
+
 # mpicpp-lite install
 if (TARGET mpicpp-lite::mpicpp-lite)
   message(STATUS "Found mpicpp-lite: " ${MPICPP_LITE_VERSION})
@@ -51,7 +67,7 @@ if (TARGET mpicpp-lite::mpicpp-lite)
 else()
   message(STATUS "No")
   ExternalProject_Add(mpicpp-lite
-    URL https://github.com/andrsd/mpicpp-lite/archive/refs/tags/v3.1.0.tar.gz
+    URL https://github.com/andrsd/mpicpp-lite/archive/refs/tags/v3.1.4.tar.gz
     CONFIGURE_COMMAND ${CMAKE_COMMAND}
       -S <SOURCE_DIR>
       -B <BINARY_DIR>
@@ -60,7 +76,7 @@ else()
       <SOURCE_DIR>
     BUILD_COMMAND ""
     INSTALL_COMMAND
-      ${CMAKE_COMMAND} --build <BINARY_DIR> --target install --
+      ${NO_JOBSERVER} ${CMAKE_COMMAND} --build <BINARY_DIR> --target install --
     LOG_DOWNLOAD  1
     LOG_UPDATE    1
     LOG_CONFIGURE 1
@@ -75,9 +91,9 @@ endif()
 
 # Boost install (header-only)
 if(ENABLE_BOOST)
-  find_package(Boost CONFIG QUIET)
+  find_package(Boost 1.86 CONFIG QUIET)
   if (NOT Boost_FOUND)
-    find_package(Boost QUIET)
+    find_package(Boost 1.86 QUIET)
   endif()
   if(Boost_FOUND)
     message(STATUS "Found Boost: ${Boost_DIR}")
@@ -87,7 +103,7 @@ if(ENABLE_BOOST)
     list(APPEND ALL_DEP_TARGETS boost)
   else()
     ExternalProject_Add(boost
-      URL https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.gz
+      URL https://archives.boost.io/release/1.90.0/source/boost_1_90_0.tar.gz
       CONFIGURE_COMMAND ""
       BUILD_COMMAND ""
       INSTALL_COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/boost ${CMAKE_INSTALL_PREFIX}/include/boost
@@ -121,11 +137,8 @@ if(ENABLE_PETSC)
     endif()
   endif()
   if (NOT PETSC_FOUND OR NOT PETSC_CONFIG_OK)
-    # GCC 15 compiles C as C23 by default, which rejects the unprototyped function-pointer
-    # declarations in the Scotch release PETSc 3.23 downloads (fixed in Scotch 7.0.8). Build the C
-    # code as gnu17, the default dialect of GCC 8 through 14.
     ExternalProject_Add(petsc
-      URL https://web.cels.anl.gov/projects/petsc/download/release-snapshots/petsc-3.23.0.tar.gz
+      URL https://web.cels.anl.gov/projects/petsc/download/release-snapshots/petsc-3.26.1.tar.gz
       SOURCE_DIR ${CMAKE_BINARY_DIR}/petsc-src
       CONFIGURE_COMMAND ${CMAKE_COMMAND} -E chdir <SOURCE_DIR> ./configure --prefix=${CMAKE_INSTALL_PREFIX}
                         --download-cmake=yes --download-hypre=yes --with-ssl=no --with-debugging=no --with-pic=yes --with-fc=0
@@ -133,9 +146,9 @@ if(ENABLE_PETSC)
                         --download-metis=yes --download-parmetis=yes --download-superlu_dist=yes
                         --download-ptscotch=yes --download-slepc=yes --with-cxx-dialect=C++11
                         --with-64-bit-indices=yes --CC=${MPI_C_COMPILER} --CXX=${MPI_CXX_COMPILER}
-                        "--CFLAGS+=-O3 -std=gnu17" --CXXFLAGS+=-O3
+                        --CFLAGS+=-O3 --CXXFLAGS+=-O3
       BUILD_COMMAND ${CMAKE_COMMAND} -E chdir <SOURCE_DIR> make -j${JOBS}
-      INSTALL_COMMAND ${CMAKE_COMMAND} -E chdir <SOURCE_DIR> make install
+      INSTALL_COMMAND ${NO_JOBSERVER} ${CMAKE_COMMAND} -E chdir <SOURCE_DIR> make install
       LOG_DOWNLOAD  1
       LOG_UPDATE    1
       LOG_CONFIGURE 1
@@ -160,15 +173,22 @@ if(ENABLE_HDF5)
     list(APPEND ALL_DEP_TARGETS hdf5)
   else()
     ExternalProject_Add(hdf5
-      URL https://support.hdfgroup.org/releases/hdf5/v1_14/v1_14_6/downloads/hdf5-1.14.6.tar.gz
+      URL https://github.com/HDFGroup/hdf5/releases/download/2.2.0/hdf5-2.2.0.tar.gz
       SOURCE_DIR ${CMAKE_BINARY_DIR}/hdf5-src
       BINARY_DIR ${CMAKE_BINARY_DIR}/hdf5-build
+      # HDF5 2 builds without zlib by default. Without it, HDF5 cannot read deflate-compressed
+      # datasets, such as those in compressed Exodus meshes. HDF5 downloads and builds its own
+      # static zlib, so zlib is not a system requirement.
       CMAKE_ARGS
         -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
+        -DHDF5_ENABLE_ZLIB_SUPPORT=ON
+        -DZLIB_USE_EXTERNAL=ON
+        -DHDF5_ALLOW_EXTERNAL_SUPPORT=TGZ
+        -DHDF5_USE_ZLIB_STATIC=ON
       BUILD_COMMAND
         ${CMAKE_COMMAND} --build <BINARY_DIR> -- -j${JOBS}
       INSTALL_COMMAND
-        ${CMAKE_COMMAND} --build <BINARY_DIR> --target install
+        ${NO_JOBSERVER} ${CMAKE_COMMAND} --build <BINARY_DIR> --target install
       LOG_DOWNLOAD  1
       LOG_UPDATE    1
       LOG_CONFIGURE 1
@@ -204,17 +224,33 @@ if(ENABLE_VTK)
     endif()
     list(APPEND ALL_DEP_TARGETS vtk)
   else()
+    # VTK's HDF5 module requires HDF5_IS_PARALLEL. CMake's FindHDF5 sets it for HDF5 1, but the
+    # package configuration of HDF5 2 sets HDF5_PROVIDES_PARALLEL instead, so it is passed to VTK.
+    # The HDF5 built here is serial, and an installed HDF5 that sets neither is taken to be serial.
+    set(VTK_HDF5_ARGS)
+    if(NOT HDF5_FOUND)
+      list(APPEND VTK_HDF5_ARGS -DHDF5_IS_PARALLEL=OFF)
+    elseif(DEFINED HDF5_IS_PARALLEL)
+      list(APPEND VTK_HDF5_ARGS -DHDF5_IS_PARALLEL=${HDF5_IS_PARALLEL})
+    elseif(DEFINED HDF5_PROVIDES_PARALLEL)
+      list(APPEND VTK_HDF5_ARGS -DHDF5_IS_PARALLEL=${HDF5_PROVIDES_PARALLEL})
+    else()
+      message(WARNING "The installed HDF5 does not say whether it is parallel. VTK will be "
+                      "configured for a serial HDF5. Pass -DHDF5_IS_PARALLEL=ON if it is parallel.")
+      list(APPEND VTK_HDF5_ARGS -DHDF5_IS_PARALLEL=OFF)
+    endif()
     ExternalProject_Add(vtk
-      URL https://www.vtk.org/files/release/9.3/VTK-9.3.0.tar.gz
+      URL https://www.vtk.org/files/release/9.7/VTK-9.7.0.tar.gz
       SOURCE_DIR ${CMAKE_BINARY_DIR}/vtk-src
       CONFIGURE_COMMAND ${CMAKE_COMMAND} -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
+                        ${MPI_COMPILER_ARGS}
                         -DBUILD_SHARED_LIBS=ON -DVTK_USE_MPI=ON
                         -DVTK_GROUP_ENABLE_StandAlone=WANT -DVTK_GROUP_ENABLE_Rendering=DONT_WANT
                         -DVTK_GROUP_ENABLE_Imaging=DONT_WANT -DVTK_GROUP_ENABLE_Web=DONT_WANT
                         -DVTK_GROUP_ENABLE_Qt=DONT_WANT -DVTK_MODULE_USE_EXTERNAL_VTK_hdf5=ON
-                        -DCMAKE_BUILD_TYPE=Release <SOURCE_DIR>
+                        ${VTK_HDF5_ARGS} -DCMAKE_BUILD_TYPE=Release <SOURCE_DIR>
       BUILD_COMMAND make -j${JOBS}
-      INSTALL_COMMAND make install
+      INSTALL_COMMAND ${NO_JOBSERVER} make install
       DEPENDS hdf5
       LOG_DOWNLOAD  1
       LOG_UPDATE    1
@@ -240,15 +276,16 @@ if(ENABLE_CALIPER)
     list(APPEND ALL_DEP_TARGETS caliper)
   else()
     ExternalProject_Add(caliper
-      URL https://github.com/LLNL/Caliper/archive/refs/tags/v2.13.0.tar.gz
+      URL https://github.com/LLNL/Caliper/archive/refs/tags/v2.15.0.tar.gz
       SOURCE_DIR ${CMAKE_BINARY_DIR}/caliper-src
       CONFIGURE_COMMAND ${CMAKE_COMMAND}
         -S <SOURCE_DIR>
         -B <BINARY_DIR>
         -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
+        ${MPI_COMPILER_ARGS}
         -DWITH_MPI=ON -DWITH_KOKKOS=OFF -DWITH_GOTCHA=OFF
       BUILD_COMMAND   ${CMAKE_COMMAND} --build <BINARY_DIR> -- -j${JOBS}
-      INSTALL_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target install --
+      INSTALL_COMMAND ${NO_JOBSERVER} ${CMAKE_COMMAND} --build <BINARY_DIR> --target install --
       LOG_DOWNLOAD  1
       LOG_UPDATE    1
       LOG_CONFIGURE 1

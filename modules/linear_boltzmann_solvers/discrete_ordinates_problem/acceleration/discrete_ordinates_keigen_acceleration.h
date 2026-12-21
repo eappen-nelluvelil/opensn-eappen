@@ -88,6 +88,13 @@ public:
   virtual bool AllowsPowerIterationConvergence() const { return true; }
 
   /**
+   * Called by the owning solver when it continues from an iterate that it computed without this
+   * acceleration, such as the update of a failed check without acceleration. A method whose
+   * convergence gate counts its recent updates starts that count again.
+   */
+  virtual void ResetConvergenceHistory() {}
+
+  /**
    * Optional compact convergence information appended to the owning power iteration
    * status line. Acceleration schemes that gate convergence should expose the active
    * gate here so users can tell why PI is still iterating.
@@ -127,8 +134,15 @@ protected:
   /// Copies back only the scalar moments to a whole lbs primary flux vector.
   void ProjectBackPhi0(const std::vector<double>& input, std::span<double> output) const;
 
-  /// Appends an error if an AAH groupset does one sweep per iteration (unstable for this method).
-  void RequireMultipleAAHSweeps(std::vector<std::string>& errors) const;
+  /**
+   * Append an error if a groupset sets one sweep per iteration and requires more sweeps.
+   *
+   * This check always rejects one sweep for AAH. For CBC, it rejects one sweep if delayed angular
+   * degrees of freedom exist on any rank in the groupset. All ranks call this check for CBC.
+   *
+   * \param errors List to which the check appends errors.
+   */
+  void RequireMultipleSweeps(std::vector<std::string>& errors) const;
 
   /// Appends an error if the problem has more than one groupset.
   void RequireSingleGroupset(std::vector<std::string>& errors) const;
@@ -136,18 +150,10 @@ protected:
   /// The associated DiscreteOrdinatesProblem problem
   DiscreteOrdinatesProblem& do_problem_;
 
-  /// Absolute residual tolerance from parameters
-  const double l_abs_tol_;
-  /// Maximum allowable iterations from parameters
-  const unsigned int max_iters_;
   /// Verbosity flag from parameters
   const bool verbose_;
   /// PETSc options from parameters
   const std::string petsc_options_;
-  /// Maximum inner power iteration count, from parameters
-  const int pi_max_its_;
-  /// k-eigenvalue tolerance for inner power iterations, from parameters
-  const double pi_k_tol_;
 
   /// Groupsets from the LBSProblem
   const std::vector<LBSGroupset>& groupsets_;
@@ -185,6 +191,12 @@ public:
   static InputParameters GetInputParameters();
 
 protected:
+  /**
+   * Adds the iteration controls of an accelerator that solves its diffusion problem with an inner
+   * power iteration: l_abs_tol, max_iters, pi_max_its and pi_k_tol.
+   */
+  static void AddDiffusionIterationParameters(InputParameters& params);
+
   static std::vector<uint64_t> MakePWLDGhostIndices(const SpatialDiscretization& pwld,
                                                     const UnknownManager& uk_man);
 
