@@ -477,7 +477,7 @@ Reasonable values:
 ``allow_cycles``
 ----------------
 
-``allow_cycles`` permits cycle breaking if the sweep type supports it.
+``allow_cycles`` controls whether sweep cycles are allowed in the groupset.
 
 For most users, this is not the first iterative-method parameter to tune, but it
 is part of the groupset solve setup and can matter on meshes whose sweep
@@ -1176,10 +1176,12 @@ WGDSA controls:
   for the automatic direct solve. The count is the number of spatial nodes times
   the number of groups in the groupset, or the number of spatial nodes for the
   per-group systems of an energy-coupled or CSDA groupset. The default is ``20000``.
-- ``wgdsa_petsc_options``: PETSc options for the diffusion solver. They must
-  carry the solver's prefix (see :doc:`groupsets`).
+- ``wgdsa_petsc_options``: PETSc options for the diffusion solver, without
+  the options prefix, for example ``"-ksp_type gmres"`` (see :doc:`groupsets`).
 
 The direct solve ignores ``wgdsa_l_abs_tol`` and ``wgdsa_l_max_its``.
+``-ksp_rtol`` and ``-ksp_max_it`` in ``wgdsa_petsc_options`` or
+``PETSC_OPTIONS`` replace them.
 
 Reasonable values:
 

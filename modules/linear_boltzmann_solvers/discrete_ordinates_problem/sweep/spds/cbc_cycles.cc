@@ -26,7 +26,9 @@
 namespace opensn
 {
 using detail::CBCPackets;
+using detail::FindCyclicRankNeighbors;
 using detail::GatherCBCCycleWords;
+using detail::RankEdges;
 using detail::RunSweepCollectiveSequence;
 
 namespace
@@ -222,8 +224,11 @@ ExchangePackets(const mpi::Communicator& comm, const CBCPackets& packets, int co
   CBCPackets incoming;
   std::vector<mpi::Request> sends;
   sends.reserve(packets.size());
+  // mpicpp-lite rejects a null buffer, even for an empty packet.
+  constexpr std::uint64_t empty_packet = 0;
   for (const auto& [rank, words] : packets)
-    sends.push_back(comm.isend(rank, tag, words.data(), MessageCount(words.size())));
+    sends.push_back(comm.isend(
+      rank, tag, words.empty() ? &empty_packet : words.data(), MessageCount(words.size())));
   for (int i = 0; i < count; ++i)
   {
     const auto status = comm.probe(mpi::ANY_SOURCE, tag);
@@ -265,16 +270,8 @@ detail::GatherCBCCycleWords(const mpi::Communicator& comm,
     comm, packets, self == targets.end() ? 0 : senders[self - targets.begin()], mpi::Tag{2});
 }
 
-namespace
-{
-
-// A packed face pair stores two 32-bit indices in one uint64_t.
-constexpr auto cycle_core_face_index_bits = std::numeric_limits<std::uint32_t>::digits;
-
-using RankEdges = std::set<std::pair<int, int>>;
-
 std::map<int, std::set<int>>
-FindCyclicRankNeighbors(const RankEdges& outgoing, const RankEdges& incoming)
+detail::FindCyclicRankNeighbors(const RankEdges& outgoing, const RankEdges& incoming)
 {
   if (outgoing != incoming)
     throw std::logic_error("The incoming and outgoing rank graph metadata for CBC disagree.");
@@ -304,6 +301,12 @@ FindCyclicRankNeighbors(const RankEdges& outgoing, const RankEdges& incoming)
     }
   return neighbors;
 }
+
+namespace
+{
+
+// A packed face pair stores two 32-bit indices in one uint64_t.
+constexpr auto cycle_core_face_index_bits = std::numeric_limits<std::uint32_t>::digits;
 
 std::vector<Words>
 RankComponentNeighbors(const mpi::Communicator& comm,
@@ -1134,7 +1137,7 @@ CBC_SPDS::ProcessCellGraphBatch(std::span<const std::shared_ptr<CBC_SPDS>> order
     }
   };
   // The ranks exchange messages in every step, so a peer can already wait when one rank fails.
-  RunSweepCollectiveSequence(Process, "CBC cell graph setup", comm);
+  RunSweepCollectiveSequence(Process, "CBC cell graph setup");
   comm.free();
   return first_cycle;
 }

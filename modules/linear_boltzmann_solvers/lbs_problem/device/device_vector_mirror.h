@@ -37,8 +37,7 @@ public:
     CheckSize();
     const auto source = std::as_const(host_).Block(block);
     if (not source.empty())
-      crb::impl::copy_h2d(
-        device_.get() + host_.GetBlockOffset(block), source.data(), source.size());
+      crb::copy(device_.get() + host_.GetBlockOffset(block), source);
   }
 
   /// Copy block `block` from device memory to its current host storage.
@@ -47,18 +46,22 @@ public:
     CheckSize();
     const auto destination = host_.Block(block);
     if (not destination.empty())
-      crb::impl::copy_d2h(
-        destination.data(), device_.get() + host_.GetBlockOffset(block), destination.size());
+      crb::copy(destination, device_.get() + host_.GetBlockOffset(block));
   }
 
-  /// Set block `block` of the device memory to zero.
+  /**
+   * Set block `block` of the device memory to zero on the null stream, without a host wait.
+   * \param block Block index.
+   */
   void ZeroBlockOnDevice(std::size_t block)
   {
     CheckSize();
-    if (host_.GetBlockSize(block) > 0)
-      crb::impl::memset_device(device_.get() + host_.GetBlockOffset(block),
-                               host_.GetBlockSize(block));
+    auto stream = crb::Stream::get_null_stream();
+    crb::DeviceMemory<T>::zero_fill(GetBlockDevicePtr(block), host_.GetBlockSize(block), stream);
   }
+
+  /// Return the allocated device extent in elements.
+  std::size_t GetSize() const { return device_.size(); }
 
   /// Get pointer to device memory.
   T* GetDevicePtr() { return device_.get(); }

@@ -11,7 +11,6 @@
 #include "mpi4py/mpi4py.h"
 #include "petscsys.h"
 #include <mpi.h>
-#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 
@@ -29,10 +28,7 @@ PyEnv::PyEnv()
   ::import_mpi4py();
   py::object mpi_module = py::module::import("mpi4py.MPI");
   py::object comm_world = mpi_module.attr("COMM_WORLD");
-  const auto mismatch = opensnpy::MPI4PyMismatchMessage(
-    "mpi4py (" + py::module::import("mpi4py").attr("__file__").cast<std::string>() +
-    ") was built with a different MPI library than OpenSn");
-  if (not opensnpy::MPI4PyUsesOpenSnMPI(mpi_module))
+  if (const auto mismatch = opensnpy::CheckMPI4PyUsesOpenSnMPI(); not mismatch.empty())
     throw std::runtime_error(mismatch);
   // mpi4py uses OpenSn's MPI library, so these calls through mpi4py are safe.
   if (not mpi_module.attr("Is_initialized")().cast<bool>())
@@ -41,10 +37,6 @@ PyEnv::PyEnv()
       "MPI.Init_thread(MPI.THREAD_MULTIPLE) before importing pyopensn");
   if (mpi_module.attr("Is_finalized")().cast<bool>())
     throw std::runtime_error("MPI was finalized before pyopensn was imported");
-  // An mpi4py built with another library of the same ABI may have initialized that library
-  // instead of OpenSn's.
-  if (not mpi::Environment::is_initialized())
-    throw std::runtime_error(mismatch);
   mpi_comm = mpi::Communicator(*(::PyMPIComm_Get(comm_world.ptr())));
   // An exception that ends the script on one rank would leave the other ranks waiting for it, and
   // this rank waiting for them in Finalize. Report it and abort every rank, as the console does.
@@ -76,7 +68,7 @@ PyEnv::PyEnv()
       if (not attempt("sys.excepthook", [&] { previous(type, value, traceback); }))
         attempt("sys.__excepthook__", [&] { sys.attr("__excepthook__")(type, value, traceback); });
       attempt("Flushing sys.stderr", [&] { sys.attr("stderr").attr("flush")(); });
-      mpi_comm.abort(EXIT_FAILURE);
+      opensnpy::AbortRun();
     });
   log.Log() << no_prefix << program << " version " << GetVersionStr() << "\n"
             << Timer::GetLocalDateTimeString() << " Running " << program << " with "
@@ -112,15 +104,12 @@ PyEnv::~PyEnv()
   // Print memory usage and execution time
   std::ostringstream summary;
   summary << "\n";
-  if (const auto total_peak_bytes = GetTotalPeakMemoryUsageBytes())
-    summary << "Total peak host memory usage: " << static_cast<double>(*total_peak_bytes) / 1.0e9
-            << " GB\n";
   // terminal-output-ok: the end-of-run summary prints the run time without the log prefix.
-  summary << "Elapsed execution time: " << program_timer.GetTimeString() << "\n"
+  summary << GetPeakMemoryUsageReport({{"Elapsed execution time:", program_timer.GetTimeString()}})
           << Timer::GetLocalDateTimeString() << " " << program << " finished execution";
   log.Log() << no_prefix << summary.str();
 }
 
-std::unique_ptr<PyEnv> PyEnv::p_default_env{};
+PyEnv* PyEnv::p_default_env = nullptr;
 
 } // namespace opensn

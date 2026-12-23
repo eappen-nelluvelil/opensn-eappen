@@ -3,10 +3,13 @@
 
 #include "test/unit/common/mesh_builders.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/discrete_ordinates_problem.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/device_krylov.h"
+#include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/sweep_wgs_context.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/iterative_methods/wgs_context.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/sweep/angle_aggregation/angle_aggregation.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/flux_moment_layout.h"
 #include "modules/linear_boltzmann_solvers/lbs_problem/volumetric_source/volumetric_source.h"
+#include "framework/gpu/device_binding.h"
 #include "framework/math/linear_solver/linear_solver.h"
 #include "framework/materials/multi_group_xs/multi_group_xs.h"
 #include "framework/math/quadratures/angular/product_quadrature.h"
@@ -21,7 +24,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -68,7 +73,7 @@ constexpr double kSolverTolerance = 1.0e-10;
 constexpr double kAcceptance = 1.0e-8;
 
 std::shared_ptr<MultiGroupXS>
-MakeXS()
+MakeXS(bool with_velocity = true, double total_scale = 1.0)
 {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto path = std::filesystem::temp_directory_path() /
@@ -78,12 +83,14 @@ MakeXS()
     std::ofstream out(path);
     out << "NUM_GROUPS " << kNumGroups << "\nNUM_MOMENTS 1\nSIGMA_T_BEGIN\n";
     for (unsigned int g = 0; g < kNumGroups; ++g)
-      out << g << " " << kSigmaT[g] << "\n";
+      out << g << " " << total_scale * kSigmaT[g] << "\n";
     out << "SIGMA_T_END\nTRANSFER_MOMENTS_BEGIN\n";
     for (const auto& transfer : kTransfers)
       out << "M_GFROM_GTO_VAL 0 " << transfer.from << " " << transfer.to << " " << transfer.value
           << "\n";
     out << "TRANSFER_MOMENTS_END\n";
+    if (with_velocity)
+      out << "INV_VELOCITY_BEGIN\n0 1\n1 1\n2 1\nINV_VELOCITY_END\n";
   }
   auto xs = std::make_shared<MultiGroupXS>(MultiGroupXS::LoadFromOpenSn(path.string()));
   std::filesystem::remove(path);
@@ -93,12 +100,12 @@ MakeXS()
 /// Exact infinite-medium scalar flux: the solution of the 3x3 balance system, by Gaussian
 /// elimination with partial pivoting.
 std::array<double, kNumGroups>
-ExactFlux()
+ExactFlux(double total_scale = 1.0)
 {
   std::array<std::array<double, kNumGroups + 1>, kNumGroups> a{};
   for (unsigned int g = 0; g < kNumGroups; ++g)
   {
-    a[g][g] = kSigmaT[g];
+    a[g][g] = total_scale * kSigmaT[g];
     a[g][kNumGroups] = kSource[g];
   }
   for (const auto& transfer : kTransfers)
@@ -145,8 +152,12 @@ MakeSource(double scale)
  * `reflecting`, all four boundaries are reflecting, which makes the problem an infinite medium;
  * otherwise they are vacuum, which gives no delayed angular unknowns.
  */
-std::shared_ptr<DiscreteOrdinatesProblem>
-MakeProblem(const std::vector<std::vector<int>>& ranges, const std::string& method, bool reflecting)
+template <class Problem = DiscreteOrdinatesProblem>
+std::shared_ptr<Problem>
+MakeProblem(const std::vector<std::vector<int>>& ranges,
+            const std::string& method,
+            bool reflecting,
+            bool use_gpus = false)
 {
   auto grid = BuildSquareMesh(1.0, 4, 0.0);
   grid->SetUniformBlockID(0);
@@ -179,6 +190,7 @@ MakeProblem(const std::vector<std::vector<int>>& ranges, const std::string& meth
 
   ParameterBlock params;
   params.AddParameter("mesh", grid);
+  params.AddParameter("use_gpus", use_gpus);
   params.AddParameter("num_groups", static_cast<int>(kNumGroups));
   params.AddParameter(groupsets);
   params.AddParameter(xs_map);
@@ -196,7 +208,7 @@ MakeProblem(const std::vector<std::vector<int>>& ranges, const std::string& meth
     boundaries.ChangeToArray();
     params.AddParameter(boundaries);
   }
-  return DiscreteOrdinatesProblem::Create(params);
+  return Problem::Create(params);
 }
 
 /// Solves the groupsets once, in order. No group scatters into an earlier groupset, so one pass is
@@ -216,9 +228,14 @@ SolveGroupsets(DiscreteOrdinatesProblem& problem, bool release)
 
 /// Largest relative error of the scalar flux over local nodes and groups on all ranks.
 double
-MaxRelativeFluxError(DiscreteOrdinatesProblem& problem)
+MaxRelativeFluxError(DiscreteOrdinatesProblem& problem,
+                     double xs_scale = 1.0,
+                     double total_scale = 1.0)
 {
-  const auto exact = ExactFlux();
+  // Scaling every term on the left of the balance by f divides its solution by f.
+  auto exact = ExactFlux(total_scale);
+  for (auto& value : exact)
+    value /= xs_scale;
   const auto& layout = problem.GetFluxMomentLayout();
   const auto phi = std::as_const(problem.GetPhiOldLocal()).Data();
   double local_error = 0.0;
@@ -248,7 +265,221 @@ class GroupsetSolveFluxViewsTest : public testing::TestWithParam<SolveCase>
 {
 };
 
+class CustomSourceProblem : public DiscreteOrdinatesProblem
+{
+public:
+  static std::shared_ptr<CustomSourceProblem> Create(ParameterBlock params)
+  {
+    return Build(std::shared_ptr<CustomSourceProblem>(new CustomSourceProblem(
+      MakeInputParameters<CustomSourceProblem>("CustomSourceProblem", params))));
+  }
+
+  using LBSProblem::SetActiveSetSourceFunction;
+
+  // Exercise the carrier independently of the rebuild performed by SetBlockID2XSMap.
+  void ReplaceBlockWithoutRebuild(std::shared_ptr<MultiGroupXS> xs)
+  {
+    block_id_to_xs_map_.at(0) = std::move(xs);
+  }
+
+private:
+  using DiscreteOrdinatesProblem::DiscreteOrdinatesProblem;
+};
+
+void
+CheckCustomSourceAfterRebuild(bool use_gpus)
+{
+  bool called = false;
+  auto problem = MakeProblem<CustomSourceProblem>({{0, 2}}, "petsc_gmres", true, use_gpus);
+  const auto source = problem->GetActiveSetSourceFunction();
+  problem->SetActiveSetSourceFunction(
+    [source, &called](const auto&... args)
+    {
+      called = true;
+      source(args...);
+    });
+  problem->SetBlockID2XSMap({{0, MakeXS()}});
+  EXPECT_FALSE(problem->IsBuiltinSource(problem->GetWGSContext(0).set_source_function));
+  SolveGroupsets(*problem, false);
+  EXPECT_TRUE(called);
+  EXPECT_LT(MaxRelativeFluxError(*problem), kAcceptance);
+}
+
 } // namespace
+
+TEST(GroupsetSolveFluxViewsTestGPU, RejectsMissingTransientVelocities)
+{
+  if (GetVisibleGPUIDs().empty())
+    GTEST_SKIP() << "Requires a GPU";
+  auto problem = MakeProblem({{0, 2}}, "petsc_gmres", false, true);
+  problem->SetSaveAngularFlux(true);
+  problem->SetTimeDependentMode();
+  auto replacement = MakeXS(false);
+  problem->GetBlockID2XSMap().at(0)->ReplaceContents(std::move(*replacement));
+  EXPECT_THROW(problem->PrepareDeviceSweep(problem->GetGroupsets().front()), std::runtime_error);
+}
+
+TEST(GroupsetSolveFluxViewsTestGPU, DetectsReplacementAtEqualRevision)
+{
+  if (GetVisibleGPUIDs().empty())
+    GTEST_SKIP() << "Requires a GPU";
+  auto problem = MakeProblem<CustomSourceProblem>({{0, 2}}, "petsc_gmres", true, true);
+  const auto original = problem->GetBlockID2XSMap().at(0);
+  original->Scale(1.0);
+  problem->PrepareDeviceSweep(problem->GetGroupsets().front());
+  problem->FinishDeviceSweep(problem->GetGroupsets().front());
+  // Only the total cross sections differ. The device sources keep their scattering data until
+  // SetBlockID2XSMap rebuilds them.
+  auto replacement = MakeXS(true, 2.0);
+  replacement->Scale(1.0);
+  ASSERT_EQ(original->GetRevision(), replacement->GetRevision());
+  problem->ReplaceBlockWithoutRebuild(std::move(replacement));
+  SolveGroupsets(*problem, false);
+  EXPECT_LT(MaxRelativeFluxError(*problem, 1.0, 2.0), kAcceptance);
+}
+
+// SetBlockID2XSMap must also replace the scattering data of the device sources when the revisions
+// of the old and new cross sections are equal.
+TEST(GroupsetSolveFluxViewsTestGPU, ReplacesScatteringAtEqualRevision)
+{
+  if (GetVisibleGPUIDs().empty())
+    GTEST_SKIP() << "Requires a GPU";
+  auto problem = MakeProblem({{0, 2}}, "petsc_gmres", true, true);
+  const auto original = problem->GetBlockID2XSMap().at(0);
+  original->Scale(1.0);
+  EXPECT_TRUE(problem->BuildSourceMomentsOnDevice(problem->GetGroupsets().front(),
+                                                  problem->GetPhiOldLocal().ConstBlocks(),
+                                                  APPLY_WGS_SCATTER_SOURCES));
+  EXPECT_TRUE(problem->TakeSourceBlockOnDevice(0));
+  auto replacement = MakeXS();
+  replacement->Scale(2.0);
+  ASSERT_EQ(original->GetRevision(), replacement->GetRevision());
+  problem->SetBlockID2XSMap({{0, replacement}});
+  SolveGroupsets(*problem, false);
+  EXPECT_LT(MaxRelativeFluxError(*problem, 2.0), kAcceptance);
+}
+
+TEST(GroupsetSolveFluxViewsTestGPU, BuildsDeviceSourcesAfterScale)
+{
+  if (GetVisibleGPUIDs().empty())
+    GTEST_SKIP() << "Requires a GPU";
+  auto problem = MakeProblem({{0, 2}}, "petsc_gmres", true, true);
+  problem->GetBlockID2XSMap().at(0)->Scale(2.0);
+  EXPECT_TRUE(problem->BuildSourceMomentsOnDevice(problem->GetGroupsets().front(),
+                                                  problem->GetPhiOldLocal().ConstBlocks(),
+                                                  APPLY_WGS_SCATTER_SOURCES));
+  EXPECT_TRUE(problem->TakeSourceBlockOnDevice(0));
+  SolveGroupsets(*problem, false);
+  EXPECT_LT(MaxRelativeFluxError(*problem, 2.0), kAcceptance);
+}
+
+TEST(GroupsetSourceTest, RecognizesCopiedBuiltinSource)
+{
+  auto problem = MakeProblem<CustomSourceProblem>({{0, 2}}, "petsc_gmres", true);
+  const auto source = problem->GetActiveSetSourceFunction();
+  EXPECT_TRUE(problem->IsBuiltinSource(source));
+  problem->SetActiveSetSourceFunction([source](const auto&... args) { source(args...); });
+  EXPECT_FALSE(problem->IsBuiltinSource(problem->GetActiveSetSourceFunction()));
+  EXPECT_FALSE(problem->IsBuiltinSource(source));
+}
+
+TEST(GroupsetSourceTest, KeepsCustomSourceAfterRebuild)
+{
+  CheckCustomSourceAfterRebuild(false);
+}
+
+TEST(GroupsetSolveFluxViewsTestGPU, KeepsCustomSourceAfterRebuild)
+{
+  if (GetVisibleGPUIDs().empty())
+    GTEST_SKIP() << "Requires a GPU";
+  CheckCustomSourceAfterRebuild(true);
+}
+
+TEST(GroupsetSolveFluxViewsTestGPU, CompactSweepPreservesThePrecedingBlock)
+{
+  if (not UseDeviceKrylovVectors(true))
+    GTEST_SKIP() << "Requires device Krylov vectors";
+  auto problem = MakeProblem({{0, 0}, {1, 2}}, "petsc_gmres", false, true);
+  ASSERT_EQ(GlobalDelayedUnknowns(*problem, 1), 0U);
+  auto first = problem->GetPhiOldLocal().Block(0);
+  std::ranges::fill(first, 1.0);
+  auto solver = problem->GetWGSSolver(1);
+  solver->Setup();
+  solver->Solve();
+  for (const auto value : std::as_const(problem->GetPhiOldLocal()).Block(0))
+    EXPECT_EQ(value, 1.0);
+  for (const auto value : std::as_const(problem->GetPhiOldLocal()).Block(1))
+    EXPECT_GT(value, 0.0);
+  EXPECT_TRUE(problem->GetDeviceWGSSweepFlux().empty());
+}
+
+TEST(GroupsetSolveFluxViewsTestGPU, ReusesRightHandSideSourcesForTheFinalSweep)
+{
+  if (not UseDeviceKrylovVectors(true))
+    GTEST_SKIP() << "Requires device Krylov vectors";
+
+  const auto RunSolve = [](bool defer)
+  {
+    auto problem = MakeProblem({{0, 0}, {1, 2}}, "petsc_gmres", false, true);
+    // The second groupset has a nonzero base, fixed sources and scatter from the first.
+    std::ranges::fill(problem->GetPhiOldLocal().Block(0), 1.0);
+    std::ranges::fill(problem->GetQMomentsLocal().Block(1), 0.5);
+    auto& context = dynamic_cast<SweepWGSContext&>(problem->GetWGSContext(1));
+    context.DeferFinalSweep(defer);
+    auto solver = problem->GetWGSSolver(1);
+    solver->Setup();
+    solver->Solve();
+    if (defer)
+    {
+      // Rebuild from the converged moments without the solver's saved device sources.
+      context.DeferFinalSweep(false);
+      context.PostSolveCallback();
+    }
+    EXPECT_EQ(context.GetAccumulatedSweepStats().num_rhs_reuses, defer ? 0U : 1U);
+    const auto phi = std::as_const(problem->GetPhiOldLocal()).Block(1);
+    return std::vector<double>(phi.begin(), phi.end());
+  };
+
+  const auto reference = RunSolve(true);
+  const auto rebuilt = RunSolve(false);
+  ASSERT_EQ(rebuilt.size(), reference.size());
+  // Both sweeps use the same converged solution. Allow round-off from regrouping the
+  // sources and summing the eight directions on the square mesh.
+  for (std::size_t i = 0; i < reference.size(); ++i)
+  {
+    EXPECT_GT(reference[i], 0.0);
+    EXPECT_NEAR(
+      rebuilt[i], reference[i], 128 * std::numeric_limits<double>::epsilon() * reference[i]);
+  }
+}
+
+TEST(GroupsetSolveFluxViewsTestGPU, MatrixActionCallsTheCustomSource)
+{
+  if (not UseDeviceKrylovVectors(true))
+    GTEST_SKIP() << "Requires device Krylov vectors";
+
+  bool called_for_operator = false;
+  // Reflecting boundaries give the infinite-medium reference of MaxRelativeFluxError.
+  auto problem = MakeProblem<CustomSourceProblem>({{0, 2}}, "petsc_gmres", true, true);
+  // The built-in source keeps the direct device path. A custom source turns it off.
+  const auto& context = problem->GetWGSContext(0);
+  EXPECT_TRUE(problem->IsBuiltinSource(context.set_source_function));
+  const auto source = problem->GetActiveSetSourceFunction();
+  problem->SetActiveSetSourceFunction(
+    [source,
+     &called_for_operator](const auto& gs, const auto& q, const auto& phi, SourceFlags flags)
+    {
+      // The RHS has fixed sources and the final sweep has both kinds of sources.
+      if ((flags & APPLY_WGS_SCATTER_SOURCES) and not(flags & APPLY_FIXED_SOURCES))
+        called_for_operator = true;
+      source(gs, q, phi, flags);
+    });
+  EXPECT_FALSE(problem->IsBuiltinSource(context.set_source_function));
+  SolveGroupsets(*problem, false);
+  EXPECT_TRUE(called_for_operator);
+  // The custom function wraps the built-in source, so the flux still solves the balance.
+  EXPECT_LT(MaxRelativeFluxError(*problem), kAcceptance);
+}
 
 TEST(GroupsetSolveFluxViewsReferenceTest, ExactFluxSolvesTheBalance)
 {

@@ -5,10 +5,14 @@
  */
 #pragma once
 
-#include <cstdint>  // std::uint32_t
-#include <string>   // std::string
+#include <cstddef>   // std::size_t
+#include <cstdint>   // std::uint32_t
+#include <optional>  // std::optional
+#include <string>    // std::string
 
 #include "caribou/backend.hpp"
+#include "caribou/device_limits.hpp"
+#include "caribou/stream.hpp"
 #include BACKEND(device.hpp)
 
 namespace caribou {
@@ -62,11 +66,96 @@ inline std::uint32_t get_num_compute_units(std::uint32_t device_id) { return imp
 inline std::string get_uuid(std::uint32_t device_id) { return impl::get_uuid(device_id); }
 
 /**
- * @brief Get warp/subgroup size.
- * @note For SYCL implementation, this is fixed as a compile-time constant. However, developper
- * should profile kernel by picking one of the values in caribou::impl::get_subgroup_size. There is
- * no universal optimal value.
+ * @brief Get the PCI bus ID of GPU @p device_id, or no value when the backend cannot supply it.
+ * @details CUDA and HIP always return a value. For SYCL implementation, no value is returned when the device does not
+ * support the ``sycl_ext_intel_device_info`` PCI address query. Other errors are thrown as in caribou::get_pci_bus_id.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline std::optional<std::string> try_get_pci_bus_id(std::uint32_t device_id) {
+    return impl::try_get_pci_bus_id(device_id);
+}
+
+/**
+ * @brief Get the UUID of GPU @p device_id, or no value when the backend cannot supply it.
+ * @details CUDA and HIP always return a value. For SYCL implementation, no value is returned when the device does not
+ * support the ``sycl_ext_intel_device_info`` UUID query. Other errors are thrown as in caribou::get_uuid.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline std::optional<std::string> try_get_uuid(std::uint32_t device_id) { return impl::try_get_uuid(device_id); }
+
+/**
+ * @brief Get the warp (wavefront, sub-group) size of the calling thread's current device.
+ * @details CUDA and HIP return the warp size attribute of the device.
+ * @note For SYCL implementation, the value is the largest size in ``sycl::info::device::sub_group_sizes``. The
+ * compiler can select a smaller sub-group size for a kernel that does not request one with ``reqd_sub_group_size``.
+ * Use the value to round work-group sizes, not as the sub-group size of one kernel. caribou reads the sizes once for
+ * each device and keeps them. The value is a run-time value on all backends; it is not a constant expression.
  */
 inline std::uint32_t get_warp_size(void) { return impl::get_warp_size(); }
+
+/**
+ * @brief Check whether GPU @p device_id supports sub-groups (warps, wavefronts) of @p size lanes.
+ * @details A SYCL kernel requests the size with the @p SubGroupSize parameter of caribou::KernelLauncher. Call it at
+ * setup, not for each launch.
+ * @param size Number of lanes in a sub-group.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline bool supports_sub_group_size(std::uint32_t size, std::uint32_t device_id = get_current_device()) {
+    return impl::supports_sub_group_size(size, device_id);
+}
+
+/**
+ * @brief Get the maximum shared (local) memory of one block on GPU @p device_id, in bytes.
+ * @details Call it at setup, not for each launch.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline std::size_t get_shared_memory_per_block(std::uint32_t device_id) {
+    return impl::get_shared_memory_per_block(device_id);
+}
+
+/**
+ * @brief Get the shared (local) memory of one compute unit of GPU @p device_id, in bytes. The blocks that are
+ * resident on the compute unit share it.
+ * @details Call it at setup, not for each launch.
+ * @note For SYCL implementation, there is no such query. The limit of one work-group is returned.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline std::size_t get_shared_memory_per_compute_unit(std::uint32_t device_id) {
+    return impl::get_shared_memory_per_compute_unit(device_id);
+}
+
+/**
+ * @brief Check that caribou::atomic_add for ``double`` can run on GPU @p device_id.
+ * @details CUDA and HIP return true. Call it at setup, not for each launch.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline bool supports_device_atomic_add_f64(std::uint32_t device_id) {
+    return impl::supports_device_atomic_add_f64(device_id);
+}
+
+/**
+ * @brief Check if GPU @p device_id is an integrated GPU that shares physical memory with the host.
+ * @details CUDA and HIP return the device attribute ``Integrated``.
+ * @note The SYCL backend returns false for every valid device ID.
+ * @param device_id Index of the device, in ``[0, caribou::get_num_gpus())``.
+ */
+inline bool is_integrated(std::uint32_t device_id) { return impl::is_integrated(device_id); }
+
+/**
+ * @brief Get the maximum logical grid length in blocks for the calling thread's current device.
+ * @details The grid stays within the device's grid limit and the grid-times-block product within the 32-bit index
+ * range.
+ * @param block_threads Positive number of threads in a block.
+ */
+inline std::uint32_t get_max_launch_blocks(std::uint32_t block_threads) {
+    return impl::get_max_launch_blocks(block_threads);
+}
+
+/**
+ * @brief Get the one-dimensional launch limits of the GPU associated with a stream.
+ * @param stream Stream associated with a GPU. The CUDA/HIP null stream uses the calling thread's current device.
+ * @return Block limits and, when available, the kernel parameter capacity in bytes.
+ */
+inline LaunchLimits get_launch_limits(const Stream & stream) { return impl::get_launch_limits(stream.get_device()); }
 
 }  // namespace caribou

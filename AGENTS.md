@@ -211,21 +211,22 @@ third-party false positive, and scope the suppression narrowly.
   (`python/lib/run_console.cc`), which `opensn` and applications built on the
   console call from `main`:
   1. It starts the Python interpreter.
-  2. `CheckMPI4Py` imports mpi4py, with `rc.initialize`, `rc.finalize`, and
+  2. `ImportMPI4Py` imports mpi4py, with `rc.initialize`, `rc.finalize`, and
      `rc.errors` set, and the `MPI4PY_RC_*` variables that would override them
-     removed for the import, so that mpi4py leaves MPI to the console. It
-     checks that mpi4py uses OpenSn's MPI library. While MPI is not
-     initialized, importing an mpi4py built with another MPI library calls no
-     MPI function with a handle, so it cannot crash. Do not initialize MPI
-     before this check. The check fails if `mpi4py.MPI` was already imported,
+     removed for the import, so that mpi4py leaves MPI to the console. While
+     MPI is not initialized, importing an mpi4py built with another MPI library
+     calls no MPI function with a handle, so it cannot crash. Do not initialize
+     MPI before this import. It fails if `mpi4py.MPI` was already imported,
      for example by `sitecustomize`, because mpi4py then ignores these
      settings. If MPI was already initialized, the console stops without
      importing mpi4py, because it must finalize MPI itself, after PETSc.
-  3. `mpi::Environment` initializes MPI with `MPI_THREAD_MULTIPLE`. The ranks
-     then agree on the result of the checks, so that all of them take the same
-     path. If any rank failed, the lowest-numbered rank that failed reports its
-     error and every rank stops. If MPI does not provide
-     `MPI_THREAD_MULTIPLE`, rank 0 reports it and the job aborts.
+  3. `mpi::Environment` initializes MPI with `MPI_THREAD_MULTIPLE`.
+     `CheckMPI4PyUsesOpenSnMPI` (`python/lib/startup.h`) then checks that
+     mpi4py calls OpenSn's MPI library. The module runs the same check when it
+     is imported. The ranks then agree on the result of the checks, so that all
+     of them take the same path. If any rank failed, the lowest-numbered rank
+     that failed reports its error and every rank stops. If MPI does not
+     provide `MPI_THREAD_MULTIPLE`, rank 0 reports it and the job aborts.
   4. `BindDevice` selects each rank's GPU. It runs before PETSc, which selects
      its GPU while it initializes.
   5. PETSc initializes through `InitializePETSc` (`python/lib/startup.h`),
@@ -251,12 +252,22 @@ third-party false positive, and scope the suppression narrowly.
   program run by `RunConsole` also aborts every rank. The module installs a `sys.excepthook`
   that prints the traceback and, with more than one rank, aborts. Without the
   abort, the other ranks would wait for the failed rank in a collective.
+- Library code aborts through `opensn::AbortRun` (`framework/runtime.h`). It
+  flushes the C++ and C output and waits for one second, because some MPI
+  launchers discard output that has not reached them when a rank aborts. The
+  console and the module abort through `opensnpy::AbortRun`
+  (`python/lib/startup.h`), which flushes Python's output first. Do not call
+  `abort` on a communicator directly.
+- The launcher chooses the exit code of an aborted run. `mpiexec` returns the code
+  passed to `MPI_Abort`. Flux returns that code for one rank, but 255 for several
+  ranks. A test of such a run on several ranks uses `"error_code": "nonzero"` in
+  its `ErrorCode` check.
 - `SystemExit`, which `sys.exit()` raises, differs. The console reports it like
   any other exception and aborts every rank with exit code 1, whatever the exit
   code. Python does not pass it to `sys.excepthook`, so in the module a rank
   that calls `sys.exit()` exits normally, and ranks in a collective wait for it.
   To stop a run from one rank, raise an exception or call
-  `MPI.COMM_WORLD.Abort()`.
+  `MPI.COMM_WORLD.Abort(1)`.
 
 ### Memory, scalability, and resources
 

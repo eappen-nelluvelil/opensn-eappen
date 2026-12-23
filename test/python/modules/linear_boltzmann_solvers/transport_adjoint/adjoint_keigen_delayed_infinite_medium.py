@@ -332,6 +332,8 @@ def solve(grid, materials, adjoint, groupsets=1, cmfd=False, use_precursors=True
             {"name": "zmax", "type": "reflecting"},
         ],
         options=options,
+        use_gpus=globals().get("use_gpu", False),
+        sweep_type=globals().get("sweep", "AAH"),
         **problem_settings,
     )
     if source is not None:
@@ -344,7 +346,7 @@ def solve(grid, materials, adjoint, groupsets=1, cmfd=False, use_precursors=True
             problem=phys,
             coarse_mesh={"type": "local_aggregation", "size": 4 if mixed_materials else 2},
             coarse_groups=1 if mixed_materials else 2,
-            petsc_options="-CMFDAccelerationksp_type gmres -CMFDAccelerationpc_type jacobi",
+            petsc_options="-ksp_type gmres -pc_type jacobi",
         )
         solver = PowerIterationKEigenSolver(
             problem=phys, acceleration=acceleration, max_iters=2000, k_tol=1.0e-10, **ags

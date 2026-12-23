@@ -7,6 +7,7 @@
 #include <pybind11/stl.h>
 #include "framework/runtime.h"
 #include "framework/utils/error.h"
+#include "framework/utils/collective_error.h"
 #include "framework/field_functions/field_function_grid_based.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/discrete_ordinates_keigen_acceleration.h"
 #include "modules/linear_boltzmann_solvers/discrete_ordinates_problem/acceleration/cmfd_acceleration.h"
@@ -495,17 +496,26 @@ WrapLBS(py::module& slv)
       LBSSolverIO::WriteFluxMoments(self, file_base);
     },
     R"(
-    Write the current flux-moment iterate (:py:meth:`LBSProblem.GetPhiNewLocal`) to file.
+    Write the current flux-moment iterate (:py:meth:`LBSProblem.GetPhiNewLocal`) to one file per
+    rank, ``<file_base><rank>.h5``.
+
+    Each file records the number of files in the set, so the set can be read on any number of
+    ranks with any partitioning of the same mesh.
 
     Parameters
     ----------
     file_base: str
         File basename.
 
+    Notes
+    -----
+    Every rank writes its own file, so every rank must call this with the same ``file_base``. This
+    call is collective.
+
     Raises
     ------
     RuntimeError
-        If the file cannot be written.
+        On every rank, if any rank fails to write its file.
     )",
     py::arg("file_base")
   );
@@ -513,11 +523,24 @@ WrapLBS(py::module& slv)
     "CreateAndWriteSourceMoments",
     [](LBSProblem& self, const std::string& file_base)
     {
-      std::vector<double> source_moments = self.MakeSourceMomentsFromPhi();
+      // The writer is collective, so a rank that fails to make its source moments reports it on
+      // every rank before any rank enters the write.
+      std::string operation;
+      std::vector<double> source_moments;
+      const auto error = CaptureError(
+        [&]
+        {
+          operation = "Making source moments for " + file_base;
+          source_moments = self.MakeSourceMomentsFromPhi();
+        });
+      ThrowIfAnyRankFailed(opensn::mpi_comm, error, operation);
       LBSSolverIO::WriteFluxMoments(self, file_base, source_moments);
     },
     R"(
-    Write source moments from latest flux iterate to file.
+    Write source moments from latest flux iterate to one file per rank, ``<file_base><rank>.h5``.
+
+    The files have the layout of :py:meth:`WriteFluxMoments` and can be read on any number of
+    ranks.
 
     Source moments are in the solver orientation that :py:meth:`LBSProblem.ReadSourceMoments`
     expects: after an adjoint solve, the moments are made from the adjoint flux mapped back from
@@ -531,10 +554,15 @@ WrapLBS(py::module& slv)
     file_base: str
         File basename.
 
+    Notes
+    -----
+    Every rank writes its own file, so every rank must call this with the same ``file_base``. This
+    call is collective.
+
     Raises
     ------
     RuntimeError
-        If the file cannot be written.
+        On every rank, if any rank fails to make its source moments or to write its file.
     )",
     py::arg("file_base")
   );
@@ -576,16 +604,28 @@ WrapLBS(py::module& slv)
     file_base: str
         File basename.
     single_file_flag: bool
-        True to read the single file ``<file_base>.h5`` instead of the per-rank file
-        ``<file_base><rank>.h5``. Serial runs only: a multi-rank run raises ``ValueError``
-        before any file is opened.
+        True to read the single file ``<file_base>.h5`` instead of the file set
+        ``<file_base><k>.h5``. A single file is read on rank 0 and its cells sent to the ranks
+        that own them, so it can be read on any number of ranks; it must not record a set of more
+        than one file.
+
+    Notes
+    -----
+    The files may have been written by any number of ranks with any partitioning of the same mesh.
+    Numbered files written before the number of files was recorded must be read on the rank count
+    that wrote them. A rank may read files that other ranks wrote; see
+    :ref:`userguide_transport_state_files` for how a set is distributed over the ranks and where
+    its files must be. This call is collective.
 
     Raises
     ------
     RuntimeError
         If the problem has a lagged across-groupset source, such as the annihilation photons of
         a CSDA problem with positrons. That source depends on the energy slope of the positron
-        flux, which a flux file does not hold.
+        flux, which a flux file does not hold. Also on every rank, if a file is missing,
+        malformed, or does not match the problem, if the files of the set record different write
+        identifiers, solution provenance (roles, adjoint orientations, or whether they record
+        them), or moment labels (or whether they record them), or if a local cell is in no file.
     )",
     py::arg("file_base"),
     py::arg("single_file_flag")
@@ -611,9 +651,26 @@ WrapLBS(py::module& slv)
     file_base: str
         File basename.
     single_file_flag: bool
-        True to read the single file ``<file_base>.h5`` instead of the per-rank file
-        ``<file_base><rank>.h5``. Serial runs only: a multi-rank run raises ``ValueError``
-        before any file is opened.
+        True to read the single file ``<file_base>.h5`` instead of the file set
+        ``<file_base><k>.h5``. A single file is read on rank 0 and its cells sent to the ranks
+        that own them, so it can be read on any number of ranks; it must not record a set of more
+        than one file.
+
+    Notes
+    -----
+    The files may have been written by any number of ranks with any partitioning of the same mesh.
+    Numbered files written before the number of files was recorded must be read on the rank count
+    that wrote them. A rank may read files that other ranks wrote; see
+    :ref:`userguide_transport_state_files` for how a set is distributed over the ranks and where
+    its files must be. This call is collective.
+
+    Raises
+    ------
+    RuntimeError
+        On every rank, if a file is missing, malformed, or does not match the problem, if the
+        files of the set record different write identifiers, solution provenance (roles, adjoint
+        orientations, or whether they record them), or moment labels (or whether they record
+        them), or if a local cell is in no file.
     )",
     py::arg("file_base"),
     py::arg("single_file_flag")
@@ -637,9 +694,26 @@ WrapLBS(py::module& slv)
     file_base: str
         File basename.
     single_file_flag: bool
-        True to read the single file ``<file_base>.h5`` instead of the per-rank file
-        ``<file_base><rank>.h5``. Serial runs only: a multi-rank run raises ``ValueError``
-        before any file is opened.
+        True to read the single file ``<file_base>.h5`` instead of the file set
+        ``<file_base><k>.h5``. A single file is read on rank 0 and its cells sent to the ranks
+        that own them, so it can be read on any number of ranks; it must not record a set of more
+        than one file.
+
+    Notes
+    -----
+    The files may have been written by any number of ranks with any partitioning of the same mesh.
+    Numbered files written before the number of files was recorded must be read on the rank count
+    that wrote them. A rank may read files that other ranks wrote; see
+    :ref:`userguide_transport_state_files` for how a set is distributed over the ranks and where
+    its files must be. This call is collective.
+
+    Raises
+    ------
+    RuntimeError
+        On every rank, if a file is missing, malformed, or does not match the problem, if the
+        files of the set record different write identifiers, solution provenance (roles, adjoint
+        orientations, or whether they record them), or moment labels (or whether they record
+        them), or if a local cell is in no file.
     )",
     py::arg("file_base"),
     py::arg("single_file_flag")
@@ -651,21 +725,31 @@ WrapLBS(py::module& slv)
       DiscreteOrdinatesProblemIO::WriteAngularFluxes(self, file_base);
     },
     R"(
-    Write angular flux data to file.
+    Write angular flux data to one file per rank, ``<file_base><rank>.h5``.
+
+    Each file records the number of files in the set and the quadrature of each groupset, so the
+    set can be read on any number of ranks with any partitioning of the same mesh.
 
     Parameters
     ----------
     file_base: str
         File basename.
 
+    Notes
+    -----
+    Requires the problem to hold its angular flux, as with ``options.save_angular_flux=True``.
+    Every rank writes its own file, so every rank must call this with the same ``file_base``. This
+    call is collective.
+
     Raises
     ------
     ValueError
         If the problem has an uncollided flux, whose stored angular flux holds only the collided
-        part, or if the problem does not store angular fluxes. Enable ``options.save_angular_flux``
-        before the solve to retain them.
+        part. On every rank, before any file is written, if a rank's stored angular flux does not
+        match the problem, as when the problem does not store angular fluxes. Enable
+        ``options.save_angular_flux`` before the solve to retain them.
     RuntimeError
-        If the file cannot be written.
+        On every rank, if any rank fails to write its file.
     )",
     py::arg("file_base")
   );
@@ -676,12 +760,30 @@ WrapLBS(py::module& slv)
       DiscreteOrdinatesProblemIO::ReadAngularFluxes(self, file_base);
     },
     R"(
-    Read angular fluxes from file.
+    Read angular fluxes from the file set ``<file_base><k>.h5`` written by
+    :py:meth:`WriteAngularFluxes`.
 
     Parameters
     ----------
     file_base: str
         File basename.
+
+    Notes
+    -----
+    The files may have been written by any number of ranks with any partitioning of the same mesh.
+    Files written before the number of files was recorded must be read on the rank count that wrote
+    them. A rank may read files that other ranks wrote; see
+    :ref:`userguide_transport_state_files` for how a set is distributed over the ranks and where
+    its files must be. The quadrature must match the problem's; files that record the number of
+    files must also record their quadrature. This call is collective.
+
+    Raises
+    ------
+    RuntimeError
+        On every rank, if a file is missing, malformed, or does not match the problem, if the
+        files of the set record different write identifiers or solution provenance
+        (roles, adjoint orientations, or whether they record them), or if a local cell is in no
+        file.
     )",
     py::arg("file_base")
   );
@@ -1484,8 +1586,8 @@ WrapLBS(py::module& slv)
           - gmres_restart_interval: int, default=30
               GMRES restart interval, if GMRES is used.
           - allow_cycles: bool, default=True
-              Whether cyclic dependencies are allowed in sweeps. AAH and host CBC break them.
-              GPU CBC requires an acyclic cell graph with either setting.
+              Whether cyclic dependencies are allowed in sweeps. AAH and CBC break them on
+              CPUs and GPUs. With False, CBC rejects a cell cycle during setup.
               Groupsets that share a quadrature object must use the same value.
           - apply_wgdsa: bool, default=False
               Enable within-group DSA for this groupset. After each groupset iteration, one
@@ -1515,11 +1617,15 @@ WrapLBS(py::module& slv)
           - wgdsa_verbose: bool, default=False
               Verbose WGDSA output.
           - wgdsa_petsc_options: str, default=''
-              PETSc options string for the WGDSA solver. Options must carry the solver's
-              prefix, the problem name followed by ``_WGDSA``. With ``wgdsa_energy_coupling``, or
-              with ``csda_enabled`` and charged-particle groups in the groupset, the groupset has
-              one solver per group, whose prefix is the problem name followed by ``_WGDSA_g`` and
-              the global group index. The options reach only the solvers of this groupset.
+              PETSc options for the WGDSA solver of this groupset, without the options prefix,
+              for example ``'-ksp_type gmres'``. With ``wgdsa_energy_coupling``, or with
+              ``csda_enabled`` and charged-particle groups in the groupset, the groupset has one
+              solver per group, and the options apply to each. The options reach only the
+              solvers of this groupset. The options prefix of the solver is
+              ``<problem name>_gs<groupset index>_wgdsa_``, or
+              ``<problem name>_gs<groupset index>_wgdsa_g<group index>_`` with one solver per
+              group. ``-ksp_rtol`` and ``-ksp_max_it`` replace ``wgdsa_l_abs_tol`` and
+              ``wgdsa_l_max_its``.
           - wgdsa_solver_policy: {'auto', 'direct', 'iterative', 'petsc_options'}, default='auto'
               WGDSA diffusion solver policy. ``auto`` uses a direct PETSc LU solve on one MPI
               process at or below ``wgdsa_direct_solve_threshold`` global unknowns, and
@@ -1556,9 +1662,10 @@ WrapLBS(py::module& slv)
           - tgdsa_verbose: bool, default=False
               Verbose TGDSA output.
           - tgdsa_petsc_options: str, default=''
-              PETSc options string for the TGDSA solver. Options must carry the solver's
-              prefix, the problem name followed by ``_TGDSA``. The options reach only the
-              solver of this groupset.
+              PETSc options for the TGDSA solver of this groupset, without the options prefix,
+              for example ``'-ksp_type gmres'``. The options reach only this solver. Its
+              options prefix is ``<problem name>_gs<groupset index>_tgdsa_``. ``-ksp_rtol``
+              and ``-ksp_max_it`` replace ``tgdsa_l_abs_tol`` and ``tgdsa_l_max_its``.
           - tgdsa_solver_policy: {'auto', 'direct', 'iterative', 'petsc_options'}, default='auto'
               TGDSA diffusion solver policy. ``auto`` uses a direct PETSc LU solve on one MPI
               process at or below ``tgdsa_direct_solve_threshold`` global unknowns, and
@@ -1622,8 +1729,8 @@ WrapLBS(py::module& slv)
               Maximum size in bytes of one sweep MPI message. Larger angular-flux transfers
               are split into messages of at most this size.
               The minimum is 1024 bytes, including the OpenSn message header where present.
-              Applies to CPU and GPU AAH sweeps and CPU CBC sweeps.
-              All ranks must use the same limit.
+              All ranks must use the same limit. GPU CBC applies it separately to each
+              control message and each payload chunk.
           - max_mpi_outstanding_sends: int, default=0
               Maximum number of sweep MPI sends that each rank may have posted and not yet
               completed. Further messages wait until earlier ones complete, and an angle set
@@ -1699,8 +1806,8 @@ WrapLBS(py::module& slv)
             coarse solve can still change the last bits. An iterative coarse solver without a
             factorization does not. Set both its Krylov method and its preconditioner with the
             ``petsc_options`` of :class:`pyopensn.solver.CMFDAcceleration`, for example
-            ``-cmfd_ksp_type fgmres -cmfd_pc_type asm`` with ``name="cmfd_"``. Setting only the
-            Krylov method keeps the SuperLU_DIST factorization as its preconditioner.
+            ``"-ksp_type fgmres -pc_type asm"``. Setting only the Krylov method keeps the
+            SuperLU_DIST factorization as its preconditioner.
           - adjoint: bool, default=False
           - csda_enabled: bool, default=False
             Enable CSDA charged-particle transport for CEPXS data loaded with
@@ -1757,9 +1864,21 @@ WrapLBS(py::module& slv)
             least 1. Ignored unless ``fused_aao_sweep=True``.
           - sweep_setup_threads: int, default=0
               Maximum host threads per rank for sweep ordering and FLUDS setup, including
-              rebuilds. Independent work limits the thread count. GPU CBC FLUDS setup is serial.
+              rebuilds. Independent work limits the thread count.
               Zero uses the OpenSn thread count (OPENSN_NUM_THREADS, default one).
               Positive values are capped at that count.
+          - gpu_cbc_sweep_workers: int, default=8
+              Number of sweep worker threads on each MPI rank for each groupset of a GPU ``CBC``
+              sweep. The number of angle sets of the groupset limits it. Each worker uses its own
+              GPU stream. ``OPENSN_NUM_THREADS`` does not change it. GPU CBC requires MPI
+              initialized with ``MPI_THREAD_MULTIPLE``. Each groupset has its own worker pool on
+              each rank. A groupset with ordinary sends or receives also uses one MPI progress
+              thread on that rank. The calling thread exchanges lagged data after ordinary traffic
+              finishes. The workers and the progress thread poll while they have no work. Set the
+              number of workers below the number of cores bound to each rank, so that each of these
+              threads has its own core. On Linux, OpenSn prints a warning if rank 0 has fewer cores
+              than threads. Must be at least 1. OpenSn ignores it unless ``sweep_type="CBC"`` and
+              ``use_gpus=True``.
 
         These options are applied at problem creation.
     sweep_type : str, default="AAH"
@@ -1769,8 +1888,7 @@ WrapLBS(py::module& slv)
         If true, the problem starts in time-dependent mode. Otherwise it starts in
         steady-state mode. Requires ``options.save_angular_flux=True`` and
         ``VELOCITY`` or ``INV_VELOCITY`` data in every cross section.
-        Both ``AAH`` and ``CBC`` sweep types support time-dependent mode. With
-        ``use_gpus=True``, time-dependent mode requires ``sweep_type="AAH"``.
+        Both ``AAH`` and ``CBC`` sweep types support time-dependent mode on CPUs and GPUs.
     uncollided_flux : str, default=""
         HDF5 file generated by :class:`UncollidedSolver`. For steady-state
         fixed-source calculations, OpenSn uses its moments to construct the
@@ -1793,16 +1911,22 @@ WrapLBS(py::module& slv)
         and its cross sections cannot be replaced.
     use_gpus : bool, default=False
         A flag specifying whether GPU acceleration is used for the sweep. Both
-        ``AAH`` and ``CBC`` sweep types support GPU acceleration. Time-dependent
-        mode on GPUs requires ``sweep_type="AAH"``. With ``sweep_type="AAH"`` and
+        ``AAH`` and ``CBC`` sweep types support GPU acceleration. With ``sweep_type="AAH"`` and
         ``fused_aao_sweep=False``, each rank launches angle sets on a pool of host
         threads. ``OPENSN_NUM_THREADS``, if set, caps its size. Otherwise the pool
-        has one thread per angle set.
+        has one thread per angle set. With ``sweep_type="CBC"``, construction raises
+        ``RuntimeError`` on every rank if the GPU of any rank lacks double-precision atomic
+        addition or does not permit the block size or kernel-argument size of this build.
+        With GPU sweeps, construction raises ``RuntimeError`` on a rank that owns a cell
+        with more than 10 spatial degrees of freedom.
 
     Notes
     -----
     Construction validates and builds the runtime problem. It is collective. Use equivalent input
     on every MPI rank.
+
+    OpenSn automatically assembles source moments on the device for eligible sweeps.
+    Source and moment callbacks use host assembly when the sweep needs them.
     )"
   );
   do_problem.def(
@@ -1819,8 +1943,8 @@ WrapLBS(py::module& slv)
 
     Requires ``options.save_angular_flux=True`` at problem creation and ``VELOCITY`` or
     ``INV_VELOCITY`` data in every cross section. Not supported for adjoint, curvilinear,
-    or uncollided-flux problems, or for GPU problems with ``sweep_type="CBC"``. An
-    unsupported request raises ``ValueError`` before any state changes.
+    or uncollided-flux problems. An unsupported request raises ``ValueError`` before any
+    state changes.
 
     This is a collective operation and must be called on all ranks.
     )"
@@ -1912,6 +2036,10 @@ WrapLBS(py::module& slv)
 
     Notes
     -----
+    A GPU angle set may reflect onto itself when each direction maps to itself.
+    Each such direction must satisfy :math:`|\Omega \cdot n| \le 10^{-12}` for every face of the
+    reflecting boundary.
+
     Mode transitions via :meth:`LBSProblem.SetAdjoint` clear isotropic and arbitrary boundaries,
     which become vacuum, and keep vacuum and reflecting boundaries. Apply the boundary sources of
     the new mode with this method before solving.
@@ -2257,11 +2385,14 @@ WrapLBS(py::module& slv)
           - wgdsa_verbose: bool, default=False
               Verbose WGDSA output.
           - wgdsa_petsc_options: str, default=''
-              PETSc options string for the WGDSA solver. Options must carry the solver's
-              prefix, the problem name followed by ``_WGDSA``. With ``wgdsa_energy_coupling``,
-              the groupset has one solver per group, whose prefix is the problem name followed by
-              ``_WGDSA_g`` and the global group index. The options reach only the solvers
-              of this groupset.
+              PETSc options for the WGDSA solver of this groupset, without the options prefix,
+              for example ``'-ksp_type gmres'``. With ``wgdsa_energy_coupling``, the groupset
+              has one solver per group, and the options apply to each. The options reach only
+              the solvers of this groupset. The options prefix of the solver is
+              ``<problem name>_gs<groupset index>_wgdsa_``, or
+              ``<problem name>_gs<groupset index>_wgdsa_g<group index>_`` with one solver per
+              group. ``-ksp_rtol`` and ``-ksp_max_it`` replace ``wgdsa_l_abs_tol`` and
+              ``wgdsa_l_max_its``.
           - wgdsa_solver_policy: {'auto', 'direct', 'iterative', 'petsc_options'}, default='auto'
               WGDSA diffusion solver policy. ``auto`` uses a direct PETSc LU solve on one MPI
               process at or below ``wgdsa_direct_solve_threshold`` global unknowns, and
@@ -2297,9 +2428,10 @@ WrapLBS(py::module& slv)
           - tgdsa_verbose: bool, default=False
               Verbose TGDSA output.
           - tgdsa_petsc_options: str, default=''
-              PETSc options string for the TGDSA solver. Options must carry the solver's
-              prefix, the problem name followed by ``_TGDSA``. The options reach only the
-              solver of this groupset.
+              PETSc options for the TGDSA solver of this groupset, without the options prefix,
+              for example ``'-ksp_type gmres'``. The options reach only this solver. Its
+              options prefix is ``<problem name>_gs<groupset index>_tgdsa_``. ``-ksp_rtol``
+              and ``-ksp_max_it`` replace ``tgdsa_l_abs_tol`` and ``tgdsa_l_max_its``.
           - tgdsa_solver_policy: {'auto', 'direct', 'iterative', 'petsc_options'}, default='auto'
               TGDSA diffusion solver policy. ``auto`` uses a direct PETSc LU solve on one MPI
               process at or below ``tgdsa_direct_solve_threshold`` global unknowns, and
@@ -2433,8 +2565,8 @@ WrapLBS(py::module& slv)
             coarse solve can still change the last bits. An iterative coarse solver without a
             factorization does not. Set both its Krylov method and its preconditioner with the
             ``petsc_options`` of :class:`pyopensn.solver.CMFDAcceleration`, for example
-            ``-cmfd_ksp_type fgmres -cmfd_pc_type asm`` with ``name="cmfd_"``. Setting only the
-            Krylov method keeps the SuperLU_DIST factorization as its preconditioner.
+            ``"-ksp_type fgmres -pc_type asm"``. Setting only the Krylov method keeps the
+            SuperLU_DIST factorization as its preconditioner.
           - csda_enabled: bool, default=False
             Enable CSDA charged-particle transport for CEPXS data loaded with
             ``csda_format=True``. CSDA is not supported for this curvilinear
@@ -3605,8 +3737,13 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
         Maximum allowable iterations of the diffusion solves. Must be at least 1.
     verbose: bool, default=False
         If true, enables verbose output.
-    petsc_options: str, default="ssss"
-        Additional PETSc options.
+    petsc_options: str, default=""
+        PETSc options for the diffusion solver, without the options prefix, for example
+        ``"-ksp_type gmres"``. ``-ksp_rtol`` and ``-ksp_max_it`` replace ``l_abs_tol`` and
+        ``max_iters``.
+    name: str, default="SCDSAAcceleration"
+        Name of the accelerator. Followed by ``_``, it is the PETSc options prefix of its
+        diffusion solver.
     pi_max_its: int, default=50
         Maximum allowable iterations for inner power iterations. Must be at least 1.
     pi_k_tol: float, default=1.0e-10
@@ -3670,8 +3807,13 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
         Maximum allowable iterations of the diffusion solves. Must be at least 1.
     verbose: bool, default=False
         If true, enables verbose output.
-    petsc_options: str, default="ssss"
-        Additional PETSc options.
+    petsc_options: str, default=""
+        PETSc options for the diffusion solver, without the options prefix, for example
+        ``"-ksp_type gmres"``. ``-ksp_rtol`` and ``-ksp_max_it`` replace ``l_abs_tol`` and
+        ``max_iters``.
+    name: str, default="SMMAcceleration"
+        Name of the accelerator. Followed by ``_``, it is the PETSc options prefix of its
+        diffusion solver.
     pi_max_its: int, default=50
         Maximum allowable iterations for inner power iterations. Must be at least 1.
     pi_k_tol: float, default=1.0e-10
@@ -3786,13 +3928,13 @@ WrapDiscreteOrdinatesKEigenAcceleration(py::module& slv)
         If true, prints the coarse-cell optical thickness, operator sign counts, balance
         residuals, correction metrics and timings.
     petsc_options: str, default=""
-        PETSc options for the coarse linear solver. They reach only the coarse solver of this
-        accelerator. Their prefix is the accelerator ``name``
-        with nothing in between, so with ``name="cmfd_"`` the KSP type is
-        ``"-cmfd_ksp_type fgmres"``. They are applied after the automatic choice and replace it
-        where they overlap.
+        PETSc options for the coarse linear solver, without the options prefix, for example
+        ``"-ksp_type fgmres -pc_type asm"``. They reach only the coarse solver of this
+        accelerator. They are applied after the automatic choice and replace it where they
+        overlap.
     name: str, default="CMFDAcceleration"
-        Name of the accelerator, and the PETSc options prefix of its coarse linear solver.
+        Name of the accelerator. Followed by ``_``, it is the PETSc options prefix of its coarse
+        linear solver.
 
     Notes
     -----

@@ -29,11 +29,11 @@ RunConsole(int argc,
   // Code that Python runs while it starts may initialize MPI. The console must initialize MPI
   // itself, so that it finalizes MPI after PETSc. With MPI initialized, importing mpi4py calls MPI,
   // so mpi4py is not imported.
-  const auto startup_error =
+  auto startup_error =
     mpi::Environment::is_initialized()
       ? std::string("MPI was initialized before the console initialized it, for example by "
                     "sitecustomize, usercustomize, or a .pth file that Python ran at startup")
-      : CheckMPI4Py();
+      : ImportMPI4Py();
 
   std::optional<mpi::Environment> env;
   try
@@ -45,11 +45,16 @@ RunConsole(int argc,
     // MPI is initialized, without MPI_THREAD_MULTIPLE.
     opensn::log.Log0Error() << "The MPI library does not provide thread level MPI_THREAD_MULTIPLE, "
                                "which OpenSn requires";
-    mpi::Communicator().abort(EXIT_FAILURE);
+    AbortRun();
   }
 
   // The console finalizes MPI itself, after the input's objects and PETSc.
   StopRunIfInputFinalizesMPI();
+
+  // With MPI initialized, the mpi4py that the console imported must call the library that the
+  // console initialized.
+  if (startup_error.empty())
+    startup_error = CheckMPI4PyUsesOpenSnMPI();
 
   // The ranks may fail the checks differently, for example if Python starts differently on some of
   // them. Every rank takes the same path, and the lowest-numbered rank that failed reports its
@@ -82,12 +87,12 @@ RunConsole(int argc,
   catch (const std::exception& error)
   {
     opensn::log.LogAllError() << opensn::no_prefix << error.what();
-    world.abort(EXIT_FAILURE);
+    AbortRun();
   }
   catch (...)
   {
     opensn::log.LogAllError() << opensn::no_prefix << "Unknown fatal error";
-    world.abort(EXIT_FAILURE);
+    AbortRun();
   }
 
   py::finalize_interpreter();

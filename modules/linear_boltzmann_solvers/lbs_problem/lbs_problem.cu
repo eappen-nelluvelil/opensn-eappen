@@ -22,21 +22,8 @@ namespace
 bool
 CheckIntegratedMemory()
 {
-#ifdef __NVCC__
-  int device_id;
-  crb::impl::check_error(::cudaGetDevice(&device_id));
-  int val = 0;
-  crb::impl::check_error(::cudaDeviceGetAttribute(&val, cudaDevAttrIntegrated, device_id));
-  return val != 0;
-#elif defined(__HIPCC__)
-  int device_id;
-  crb::impl::check_error(::hipGetDevice(&device_id));
-  int val = 0;
-  crb::impl::check_error(::hipDeviceGetAttribute(&val, hipDeviceAttributeIntegrated, device_id));
-  return val != 0;
-#else
-  return false;
-#endif
+  // SYCL reports false: a USM device allocation is not accessible from the host.
+  return crb::is_integrated(crb::get_current_device());
 }
 
 } // namespace
@@ -59,7 +46,8 @@ LBSProblem::InitializeGPUExtras()
   CaliperRegionScope cali_gpu_setup_scope("GPUSetup", CaliperGPUSetupScopeDepth());
   // initialize carriers
   total_xs_carrier_ = std::make_shared<TotalXSCarrier>(*this);
-  outflow_carrier_ = std::make_shared<OutflowCarrier>(*this);
+  if (not outflow_carrier_)
+    outflow_carrier_ = std::make_shared<OutflowCarrier>(*this);
   mesh_carrier_ = std::make_shared<MeshCarrier>(*this, *total_xs_carrier_, *outflow_carrier_);
   material_source_carrier_ = std::make_shared<MaterialSourceCarrier>(*this);
   source_block_on_device_.reset();
@@ -117,13 +105,8 @@ LBSProblem::BuildSourceMomentsOnDevice(const LBSGroupset& groupset,
   if (not SupportsDeviceSourceMoments(terms))
     return false;
   CaliperRegionScope cali_source_scope("GPUSource", CaliperGPUTransferScopeDepth());
-  material_source_carrier_->Apply(groupset,
-                                  phi,
-                                  source_pinner_->GetDevicePtr(),
-                                  terms,
-                                  own_block_device,
-                                  initial_block,
-                                  initial_block_device);
+  material_source_carrier_->Apply(
+    groupset, phi, terms, own_block_device, initial_block, initial_block_device);
   source_block_on_device_ = flux_moment_layout_.GetGroupBlock(groupset.first_group);
   return true;
 }
